@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mergeCardOrder } from '../src/renderer/damagePanel.js';
+import { CARD_IDS, mergeCardOrder } from '../src/renderer/damagePanel.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -32,4 +32,19 @@ test('a new card joins a saved order after the card it follows by default', () =
   assert.deepEqual(mergeCardOrder(['team', 'gone', 'team', 'total'], defaults),
     ['team', 'healing', 'fight', 'taken', 'dealt', 'gold', 'total']);
   assert.deepEqual(mergeCardOrder([], defaults), defaults);
+});
+
+test('default Damage tab card order matches index.html', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'src/renderer/index.html'), 'utf8');
+  const htmlOrder = [...html.matchAll(/<article id="([^"]+)" class="damage-card">/g)].map((match) => match[1]);
+  assert.deepEqual(CARD_IDS, [
+    'damageTotal',
+    'damageFight',
+    'damageTeam',
+    'damageGold',
+    'damageHealing',
+    'damageTaken',
+    'damageDealt'
+  ]);
+  assert.deepEqual(htmlOrder, CARD_IDS);
 });

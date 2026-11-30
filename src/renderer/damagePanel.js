@@ -733,7 +733,7 @@ function refreshDamageSelection({ changingGame = false } = {}) {
   void refresh();
 }
 
-const CARD_IDS = ['damageTotal', 'damageTeam', 'damageHealing', 'damageFight', 'damageTaken', 'damageDealt', 'damageGold'];
+export const CARD_IDS = ['damageTotal', 'damageFight', 'damageTeam', 'damageGold', 'damageHealing', 'damageTaken', 'damageDealt'];
 
 // A saved card order, with cards it does not know placed after the nearest
 // card that comes before them by default.

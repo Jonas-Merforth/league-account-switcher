@@ -229,6 +229,21 @@
         <button class="damage-link damage-more hidden" type="button" aria-expanded="false"></button>
         <p class="damage-empty">No damage recorded yet.</p>
       </article>
+      <article id="damageFight" class="damage-card">
+        <header class="damage-card-head">
+          <h3 id="damageFightTitle">Latest fight</h3>
+          <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source">Reported</span></span>
+        </header>
+        <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
+        <div class="damage-types hidden">
+          <div class="damage-type-bar" aria-hidden="true"><i data-type="physical"></i><i data-type="magic"></i><i data-type="true"></i></div>
+          <div class="damage-type-legend"><span data-type="physical">Physical <b></b></span><span data-type="magic">Magic <b></b></span><span data-type="true">True <b></b></span></div>
+        </div>
+        <ol class="damage-breakdown"></ol>
+        <button class="damage-link damage-more hidden" type="button" aria-expanded="false"></button>
+        <p class="damage-empty">No champion fight yet.</p>
+        <footer class="damage-card-foot"><label for="damageFightGap">New fight after <input id="damageFightGap" type="number" min="1" max="60" step="1" value="10"> s without champion hits</label></footer>
+      </article>
       <article id="damageTeam" class="damage-card">
         <header class="damage-card-head">
           <h3>Team damage</h3>
@@ -244,6 +259,29 @@
         <div class="damage-team-list"></div>
         <p class="damage-empty">Start tracking to compare your damage with your team.</p>
       </article>
+      <article id="damageGold" class="damage-card">
+        <header class="damage-card-head">
+          <h3>Gold</h3>
+          <span class="damage-chips"><span class="damage-chip damage-live hidden" title="Gold since the last confirmed spectator update is estimated from live game events, CS, passive gold and items">Live</span><span class="damage-chip damage-source hidden">Live estimate</span></span>
+        </header>
+        <div class="damage-controls">
+          <div class="damage-seg" role="radiogroup" aria-label="Gold view">
+            <label title="Compare every opposing lane side by side, plus the total team gold bar."><input type="radio" name="goldView" value="team" checked><span>All lanes</span></label>
+            <label title="Keep the team gold bar on top and show only you against your lane opponent."><input type="radio" name="goldView" value="compact"><span>Compact</span></label>
+          </div>
+        </div>
+        <div class="gold-team-box hidden">
+          <div class="gold-team-summary">
+            <span class="gold-team-side ally"><small>Your team</small><b class="gold-ally-total">—</b></span>
+            <span class="gold-team-diff" data-tone="even">Even</span>
+            <span class="gold-team-side enemy"><b class="gold-enemy-total">—</b><small>Enemy team</small></span>
+          </div>
+          <div class="gold-team-bar" aria-hidden="true"><i data-side="ally"></i><i data-side="enemy"></i></div>
+          <div class="damage-rate gold-meta"></div>
+        </div>
+        <ol class="gold-matchups"></ol>
+        <p class="damage-empty">Start tracking to compare everyone’s live gold.</p>
+      </article>
       <article id="damageHealing" class="damage-card">
         <header class="damage-card-head">
           <h3>Healing</h3>
@@ -254,21 +292,6 @@
         <div class="damage-type-legend damage-heal-legend hidden"><span data-type="heal-self">Self</span><span data-type="heal-allies">Allies</span><span class="damage-heal-legend-note">% = damage taken that was healed back</span></div>
         <div class="damage-team-list"></div>
         <p class="damage-empty">Start tracking to see everyone’s healing.</p>
-      </article>
-      <article id="damageFight" class="damage-card">
-        <header class="damage-card-head">
-          <h3 id="damageFightTitle">Latest fight</h3>
-          <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source">Reported</span></span>
-        </header>
-        <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
-        <div class="damage-types hidden">
-          <div class="damage-type-bar" aria-hidden="true"><i data-type="physical"></i><i data-type="magic"></i><i data-type="true"></i></div>
-          <div class="damage-type-legend"><span data-type="physical">Physical <b></b></span><span data-type="magic">Magic <b></b></span><span data-type="true">True <b></b></span></div>
-        </div>
-        <ol class="damage-breakdown"></ol>
-        <button class="damage-link damage-more hidden" type="button" aria-expanded="false"></button>
-        <p class="damage-empty">No champion fight yet.</p>
-        <footer class="damage-card-foot"><label for="damageFightGap">New fight after <input id="damageFightGap" type="number" min="1" max="60" step="1" value="10"> s without champion hits</label></footer>
       </article>
       <article id="damageTaken" class="damage-card">
         <header class="damage-card-head">
@@ -295,29 +318,6 @@
         </div>
         <ol class="damage-breakdown"></ol>
         <p class="damage-empty">No damage dealt yet.</p>
-      </article>
-      <article id="damageGold" class="damage-card">
-        <header class="damage-card-head">
-          <h3>Gold</h3>
-          <span class="damage-chips"><span class="damage-chip damage-live hidden" title="Gold since the last confirmed spectator update is estimated from live game events, CS, passive gold and items">Live</span><span class="damage-chip damage-source hidden">Live estimate</span></span>
-        </header>
-        <div class="damage-controls">
-          <div class="damage-seg" role="radiogroup" aria-label="Gold view">
-            <label title="Compare every opposing lane side by side, plus the total team gold bar."><input type="radio" name="goldView" value="team" checked><span>All lanes</span></label>
-            <label title="Keep the team gold bar on top and show only you against your lane opponent."><input type="radio" name="goldView" value="compact"><span>Compact</span></label>
-          </div>
-        </div>
-        <div class="gold-team-box hidden">
-          <div class="gold-team-summary">
-            <span class="gold-team-side ally"><small>Your team</small><b class="gold-ally-total">—</b></span>
-            <span class="gold-team-diff" data-tone="even">Even</span>
-            <span class="gold-team-side enemy"><b class="gold-enemy-total">—</b><small>Enemy team</small></span>
-          </div>
-          <div class="gold-team-bar" aria-hidden="true"><i data-side="ally"></i><i data-side="enemy"></i></div>
-          <div class="damage-rate gold-meta"></div>
-        </div>
-        <ol class="gold-matchups"></ol>
-        <p class="damage-empty">Start tracking to compare everyone’s live gold.</p>
       </article>
       <details class="damage-about">
         <summary>About the capture</summary>
