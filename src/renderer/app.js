@@ -5,7 +5,7 @@ import { accountSubtitle, accountSessionView } from './accountDisplay.js';
 import { friendJoinKey, friendJoinPayload, friendJoinView, isCurrentFriend, shouldConfirmLobbyJoin } from './friendLobbyActions.js';
 import { retryLoginTypingView } from '../core/switchRetry.js';
 import { friendFavoriteKey, isFavoriteFriend, sortFriendsForFavorites } from './friendFavorites.js';
-import { friendCardSourceSummary, friendFailureActionLabel, friendSourceSummary, friendSourceOrder, playingWithBadgeLabel } from './friendSourceView.js';
+import { failedSessionAccountSummary, friendCardSourceSummary, friendFailureActionLabel, friendSourceSummary, friendSourceOrder, playingWithBadgeLabel } from './friendSourceView.js';
 import { progressLaneView, updateProgressRows } from './friendProgressView.js';
 import { friendPresenceTone } from './friendPresenceTone.js';
 import {
@@ -1765,15 +1765,29 @@ async function inviteFriendToCurrentLobby(friend) {
   }
 }
 
+function formatFailedSessionAccountsHtml(shown, hidden) {
+  const bold = (label) => `<b>${escapeHtml(label)}</b>`;
+  if (hidden.length) {
+    const more = `<span class="confirm-more" title="${escapeHtml(hidden.join(', '))}">${hidden.length} more</span>`;
+    return shown.length === 1
+      ? `${bold(shown[0])} and ${more}`
+      : `${shown.map(bold).join(', ')}, and ${more}`;
+  }
+  if (shown.length === 1) return bold(shown[0]);
+  if (shown.length === 2) return `${bold(shown[0])} and ${bold(shown[1])}`;
+  return `${shown.slice(0, -1).map(bold).join(', ')}, and ${bold(shown[shown.length - 1])}`;
+}
+
 async function fixFailedFriendSessions() {
   const failed = failedFriendSources();
   if (!failed.length) return;
+  const summary = failedSessionAccountSummary(failed, { order: friendSourceOrder(state.layout) });
+  const title = summary.total === 1 ? 'Fix failed session' : 'Fix failed sessions';
+  const sessionPhrase = summary.total === 1 ? 'its Friends session' : 'their Friends sessions';
   const ok = await confirmDialog(
-    'Fix failed sessions',
-    `Riot rejected the reusable Friends session for ${failed.length} account${failed.length === 1 ? '' : 's'}. ` +
-      `Re-login them now? The app will use Riot Client without launching League, auto-type each login with ` +
-      `<b>"Stay signed in"</b> checked, validate the refreshed session, then return to the account that is currently signed in. ` +
-      `If Riot requests verification, finish it in the official client.`,
+    title,
+    `Re-login ${formatFailedSessionAccountsHtml(summary.shown, summary.hidden)} to refresh ${sessionPhrase}? ` +
+      `Uses Riot Client without launching League, then restores your current account.`,
     'Re-login'
   );
   if (!ok) return;
@@ -1782,7 +1796,7 @@ async function fixFailedFriendSessions() {
   state.friendsPoc.repairProgress = null;
   renderFriendsPoc();
   try {
-    const result = await api.repairFriendsSessions(failed.map((failure) => failure.accountId));
+    const result = await api.repairFriendsSessions(summary.ordered.map((failure) => failure.accountId));
     state.friendsPoc.repairing = false;
     state.friendsPoc.repairProgress = null;
     await reloadAccounts();
@@ -1796,15 +1810,15 @@ async function fixFailedFriendSessions() {
       const restoreText = result.restoration?.restored
         ? ''
         : `<br><br><b>Original account restoration:</b> ${escapeHtml(result.restoration?.reason || 'did not finish')}`;
-      showMessage('Fix failed sessions', `${fixedText}${failedText ? `Still failed:<br>${failedText}` : ''}${restoreText}`);
+      showMessage(title, `${fixedText}${failedText ? `Still failed:<br>${failedText}` : ''}${restoreText}`);
     } else {
-      showMessage('Fix failed sessions', `Re-logged in: <b>${escapeHtml(fixedLabels.join(', '))}</b>.<br><br>The friendlist has been refreshed and your previous account state restored.`);
+      showMessage(title, `Re-logged in: <b>${escapeHtml(fixedLabels.join(', '))}</b>.<br><br>The friendlist has been refreshed and your previous account state restored.`);
     }
   } catch (error) {
     state.friendsPoc.repairing = false;
     state.friendsPoc.repairProgress = null;
     renderFriendsPoc();
-    showMessage('Fix failed sessions', escapeHtml(friendly(error)));
+    showMessage(title, escapeHtml(friendly(error)));
   }
 }
 

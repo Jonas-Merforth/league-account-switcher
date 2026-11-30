@@ -121,3 +121,28 @@ export function playingWithBadgeLabel(count, { compact = false } = {}) {
   if (compact) return `+${total}`;
   return total === 1 ? 'With 1 friend' : `With ${total} friends`;
 }
+
+export function failedSessionAccountSummary(failures = [], {
+  order = [],
+  maxItems = 4,
+  maxChars = 75
+} = {}) {
+  const ordered = sortFriendSourceAccounts(Array.isArray(failures) ? failures : [], order);
+  const labels = ordered.map((failure) => text(failure?.label) || text(failure?.accountId) || 'Account');
+  const limit = Math.max(1, Number(maxItems) || 1);
+  const charLimit = Math.max(1, Number(maxChars) || 1);
+  const shown = [];
+  let chars = 0;
+  for (const label of labels) {
+    const nextChars = chars + (shown.length ? 2 : 0) + label.length;
+    if (shown.length > 0 && (shown.length >= limit || nextChars > charLimit)) break;
+    shown.push(label);
+    chars = nextChars;
+  }
+  return {
+    ordered,
+    shown,
+    hidden: labels.slice(shown.length),
+    total: labels.length
+  };
+}

@@ -1917,6 +1917,7 @@ body.dragging-card .drop-zone.drag-over { outline-color: var(--green); }
 .form-msg, .confirm-body { color: var(--muted); font-size: 13px; line-height: 1.5; }
 .form-msg.error, .confirm-body.warn { color: var(--yellow); }
 .confirm-body b { color: var(--text); }
+.confirm-body .confirm-more { color: var(--text); text-decoration: underline dotted; cursor: help; }
 
 .stats-modal { max-width: 460px; max-height: min(620px, calc(100vh - 36px)); display: flex; flex-direction: column; }
 .stats-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

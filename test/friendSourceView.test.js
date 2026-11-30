@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  failedSessionAccountSummary,
   friendCardSourceSummary,
   friendFailureActionLabel,
   friendSourceSummary,
@@ -134,4 +135,40 @@ test('playing-with badge collapses to its count on compact friend cards', () => 
   assert.equal(playingWithBadgeLabel(2), 'With 2 friends');
   assert.equal(playingWithBadgeLabel(1, { compact: true }), '+1');
   assert.equal(playingWithBadgeLabel(3, { compact: true }), '+3');
+});
+
+test('failedSessionAccountSummary orders by layout and cuts off after maxItems', () => {
+  const summary = failedSessionAccountSummary([
+    { accountId: 'e', label: 'Echo' },
+    { accountId: 'b', label: 'Beta' },
+    { accountId: 'a', label: 'Alpha' },
+    { accountId: 'd', label: 'Delta' },
+    { accountId: 'c', label: 'Charlie' },
+    { accountId: 'f', label: 'Foxtrot' }
+  ], { order: ['a', 'b', 'c', 'd', 'e', 'f'] });
+
+  assert.deepEqual(summary.shown, ['Alpha', 'Beta', 'Charlie', 'Delta']);
+  assert.deepEqual(summary.hidden, ['Echo', 'Foxtrot']);
+  assert.equal(summary.total, 6);
+  assert.deepEqual(summary.ordered.map((item) => item.accountId), ['a', 'b', 'c', 'd', 'e', 'f']);
+});
+
+test('failedSessionAccountSummary cuts off long names by character budget while keeping at least one', () => {
+  const longA = 'VeryLongAccountNameNumberOne1234567890';
+  const longB = 'VeryLongAccountNameNumberTwo1234567890';
+  const longC = 'VeryLongAccountNameNumberThree12345678';
+  const summary = failedSessionAccountSummary([
+    { accountId: 'a', label: longA },
+    { accountId: 'b', label: longB },
+    { accountId: 'c', label: longC }
+  ], { order: ['a', 'b', 'c'], maxChars: 60 });
+
+  assert.deepEqual(summary.shown, [longA]);
+  assert.deepEqual(summary.hidden, [longB, longC]);
+
+  const singleLong = failedSessionAccountSummary([
+    { accountId: 'x', label: 'A'.repeat(120) }
+  ], { maxChars: 60 });
+  assert.deepEqual(singleLong.shown, ['A'.repeat(120)]);
+  assert.deepEqual(singleLong.hidden, []);
 });
