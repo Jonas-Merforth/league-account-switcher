@@ -178,3 +178,133 @@ test('reads script names from bin files in a game data archive', async () => {
     assert.deepEqual([...await readWadScriptNames(file)], ['TestQ', 'TestQMissile']);
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('resolves wrapper live IDs and model-prefixed passive spells via slot names even without WAD links', () => {
+  const names = new DamageSourceNames([]);
+  names.updateLive({
+    activePlayer: {
+      riotId: 'Me#1',
+      abilities: {
+        Q: { id: 'RyzeQWrapper', displayName: 'Overload' },
+        W: { id: 'RyzeW', displayName: 'Rune Prison' },
+        E: { id: 'RyzeE', displayName: 'Spell Flux' },
+        R: { id: 'DravenRCast', displayName: 'Whirling Death' },
+        Passive: { displayName: 'Unseen Threat', rawDisplayName: 'game_character_passiveName_Ryze' }
+      }
+    },
+    allPlayers: [{ riotId: 'Me#1', rawChampionName: 'game_character_displayname_Ryze' }]
+  });
+  names.addChampionNames(['RyzeQ', 'RyzeQMissile', 'RyzeR', 'RyzeRDoublecast', 'RyzeQLineMis', 'RyzePDamage', 'RyzePassive']);
+  assert.deepEqual(names.label(key('RyzeQ', 'RyzeQMissile', 0)), { group: 'ability', slot: 'Q', name: 'Overload' });
+  assert.deepEqual(names.label(key('RyzeQMissile', 0, 0)), { group: 'ability', slot: 'Q', name: 'Overload' });
+  assert.deepEqual(names.label(key('RyzeR', 0, 0)), { group: 'ability', slot: 'R', name: 'Whirling Death' });
+  assert.deepEqual(names.label(key('RyzeRDoublecast', 0, 0)), { group: 'ability', slot: 'R', name: 'Whirling Death', detail: 'Doublecast' });
+  assert.deepEqual(names.label(key('RyzeQLineMis', 0, 0)), { group: 'ability', slot: 'Q', name: 'Overload', detail: 'Line' });
+  // Passive display names without a live ID still label <Model>P... and <Model>Passive spells.
+  assert.deepEqual(names.label(key('RyzePDamage', 0, 0)), { group: 'ability', slot: 'P', name: 'Unseen Threat' });
+  assert.deepEqual(names.label(key('RyzePassive', 0, 0)), { group: 'ability', slot: 'P', name: 'Unseen Threat' });
+});
+
+test('reads AbilityObject links from champion PROP bins to label wrapper, renamed, recast, sibling and passive sub-spells', async () => {
+  const u32 = (value) => { const b = Buffer.alloc(4); b.writeUInt32LE(value >>> 0); return b; };
+  const u16 = (value) => { const b = Buffer.alloc(2); b.writeUInt16LE(value); return b; };
+  const strVal = (text) => { const raw = Buffer.from(text, 'latin1'); return Buffer.concat([u16(raw.length), raw]); };
+  const field = (name, type, payload) => Buffer.concat([u32(fnvHash(name)), Buffer.from([type]), payload]);
+  const listField = (name, elemType, items) => {
+    const body = Buffer.concat([u32(items.length), ...items]);
+    return field(name, 0x80, Buffer.concat([Buffer.from([elemType]), u32(body.length), body]));
+  };
+  const propEntry = (className, pathName, fields) => {
+    const body = Buffer.concat([u32(fnvHash(pathName)), u16(fields.length), ...fields]);
+    return { type: fnvHash(className), data: Buffer.concat([u32(body.length), body]) };
+  };
+  const spell = (name) => propEntry('SpellObject', `Spells/${name}`, [field('mScriptName', 0x10, strVal(name))]);
+  const ability = (name, root, children, type) => propEntry('AbilityObject', `Abilities/${name}`, [
+    field('mName', 0x10, strVal(name)),
+    field('mRootSpell', 0x84, u32(fnvHash(`Spells/${root}`))),
+    listField('mChildSpells', 0x84, children.map((c) => u32(fnvHash(`Spells/${c}`)))),
+    ...(type != null ? [field('mType', 0x03, Buffer.from([type]))] : [])
+  ]);
+
+  const binEntries = [
+    propEntry('CharacterRecord', 'Chars/Demo', [
+      field('mCharacterName', 0x10, strVal('Demo')),
+      listField('spellNames', 0x10, [
+        strVal('DemoQWrapperAbility/DemoQWrapper'),
+        strVal('PickACardAbility/PickACard'),
+        strVal('DemoEAbility/DemoE'),
+        strVal('DemoBulletTimeAbility/DemoBulletTime')
+      ])
+    ]),
+    ...['DemoQWrapper', 'DemoQ', 'DemoRShotExtra', 'PickACard', 'BlueCardAttack',
+      'DemoE', 'DemoEb', 'DemoSpiderQ', 'DemoSpiderQCast',
+      'DemoBulletTime', 'DemoLayWaste', 'DemoLayWasteA1', 'DemoShared',
+      'DemoPassiveMarker', 'DemoPassiveHit'].map(spell),
+    ability('DemoQWrapperAbility', 'DemoQWrapper', ['DemoQWrapper', 'DemoQ', 'DemoRShotExtra', 'DemoShared']),
+    ability('PickACardAbility', 'PickACard', ['PickACard', 'BlueCardAttack', 'DemoShared']),
+    ability('DemoEAbility', 'DemoE', ['DemoE', 'DemoEb']),
+    ability('DemoSpiderQAbility', 'DemoSpiderQ', ['DemoSpiderQ', 'DemoSpiderQCast']),
+    ability('DemoLayWasteA1Ability', 'DemoLayWasteA1', ['DemoLayWasteA1']),
+    ability('DemoBulletTimeAbility', 'DemoBulletTime', ['DemoBulletTime', 'DemoLayWaste']),
+    ability('DemoPassiveAbility', 'DemoPassiveMarker', ['DemoPassiveMarker', 'DemoPassiveHit'], 3)
+  ];
+
+  const prop = Buffer.concat([
+    Buffer.from('PROP', 'latin1'), u32(2), u32(0), u32(binEntries.length),
+    ...binEntries.map((entry) => u32(entry.type)),
+    ...binEntries.map((entry) => entry.data)
+  ]);
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'damage-wad-links-'));
+  const file = path.join(directory, 'Demo.wad.client');
+  const header = Buffer.alloc(272 + 32);
+  header.write('RW', 0, 'latin1');
+  header[2] = 3; header[3] = 4;
+  header.writeUInt32LE(1, 268);
+  header.writeUInt32LE(header.length, 272 + 8);
+  header.writeUInt32LE(prop.length, 272 + 12);
+  header.writeUInt32LE(prop.length, 272 + 16);
+  fs.writeFileSync(file, Buffer.concat([header, prop]));
+
+  try {
+    const abilityLinks = new Map();
+    const scriptNames = await readWadScriptNames(file, { abilityLinks, model: 'Demo' });
+    scriptNames.abilityLinks = abilityLinks;
+
+    const names = new DamageSourceNames([]);
+    names.updateLive({
+      activePlayer: {
+        riotId: 'Me#1',
+        abilities: {
+          Q: { id: 'DemoQWrapper', displayName: 'Overload' },
+          W: { id: 'PickACard', displayName: 'Pick A Card' },
+          E: { id: 'DemoE', displayName: 'Shuriken Flip' },
+          R: { id: 'DemoBulletTime', displayName: 'Bullet Time' },
+          Passive: { displayName: 'Icathian Surprise', rawDisplayName: 'game_character_passiveName_Demo' }
+        }
+      },
+      allPlayers: [{ riotId: 'Me#1', rawChampionName: 'game_character_displayname_Demo' }]
+    });
+    // Also simulate switching to a secondary form whose live ID is a child spell (like EliseSpiderQCast).
+    names.updateLive({
+      activePlayer: {
+        riotId: 'Me#1',
+        abilities: { Q: { id: 'DemoSpiderQCast', displayName: 'Venomous Bite' } }
+      },
+      allPlayers: [{ riotId: 'Me#1', rawChampionName: 'game_character_displayname_Demo' }]
+    });
+    names.addChampionNames(scriptNames);
+
+    assert.deepEqual(names.label(key('DemoQ', 0, 0)), { group: 'ability', slot: 'Q', name: 'Overload' });
+    // Child starting with "R" under Q (like MissFortuneRShotExtra) resolves to Q, not R.
+    assert.deepEqual(names.label(key('DemoRShotExtra', 0, 0)), { group: 'ability', slot: 'Q', name: 'Overload' });
+    assert.deepEqual(names.label(key('BlueCardAttack', 0, 0)), { group: 'ability', slot: 'W', name: 'Pick A Card' });
+    assert.deepEqual(names.label(key('DemoEb', 0, 0)), { group: 'ability', slot: 'E', name: 'Shuriken Flip' });
+    assert.deepEqual(names.label(key('DemoSpiderQ', 0, 0)), { group: 'ability', slot: 'Q', name: 'Venomous Bite' });
+    assert.deepEqual(names.label(key('DemoPassiveHit', 0, 0)), { group: 'ability', slot: 'P', name: 'Icathian Surprise' });
+    // Ambiguous spell shared across multiple abilities is not forced onto one slot.
+    assert.deepEqual(names.label(key('DemoShared', 0, 0)), { group: 'ability', name: 'Shared' });
+    // Misplaced child matching another ability's root prefix (like KarthusLayWaste under KarthusFallenOne) is not hijacked to R.
+    assert.deepEqual(names.label(key('DemoLayWaste', 0, 0)), { group: 'ability', name: 'Lay Waste' });
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
