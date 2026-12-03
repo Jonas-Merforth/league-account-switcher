@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HealingTracker, antiHealAdvice, antiHealItemIds, healedBack, isAntiHealItem } from './healingTracker.js';
+import {
+  HealingTracker,
+  antiHealAdvice,
+  antiHealItemIds,
+  antiShieldAdvice,
+  antiShieldItemIds,
+  healedBack,
+  isAntiHealItem,
+  isAntiShieldItem,
+  shieldedShare
+} from './healingTracker.js';
 import { DamageLive } from './damageLive.js';
 
 test('credits heals to the healer and splits self from ally healing', () => {
@@ -108,4 +118,98 @@ test('the live meter reports every champion’s healing by side with anti-heal h
   live.setAntiHealItems([3075]);
   live.sample(data, 0, 0);
   assert.equal(live.healingSnapshot().antiHeal.recommended, true);
+});
+
+test('tracks shield absorption only on combat-marker or HP-loss ticks and discounts smooth decay', () => {
+  const tracker = new HealingTracker();
+  // Shield grant pair (kind 242 granter, kind 241 target) does not double count.
+  tracker.shieldGrant({ kind: 242, sourceId: 1, targetId: 1, amount: 300 });
+  tracker.shieldGrant({ kind: 241, sourceId: 1, targetId: 1, amount: 300 });
+  tracker.shieldGrant({ kind: 242, sourceId: 1, targetId: 2, amount: 200 });
+  tracker.shieldGrant({ kind: 241, sourceId: 1, targetId: 2, amount: 200 });
+
+  // Initial state: unit 1 has 1000 HP and 300 omni-shield + 200 magic shield.
+  tracker.replication(10.0);
+  tracker.vital({ id: 1, health: 1000, shield: 300, magicShield: 200 });
+  // Out-of-combat expiration (no marker, no HP loss) must NOT count as absorbed.
+  tracker.replication(10.1);
+  tracker.vital({ id: 1, health: 1000, shield: 0, magicShield: 200 });
+  assert.equal(tracker.shieldTotals(1).absorbed, 0);
+
+  // Re-shield to 500, then absorb 350 with a combat marker (health untouched).
+  tracker.replication(10.2);
+  tracker.vital({ id: 1, health: 1000, shield: 500 });
+  tracker.marker(1);
+  tracker.replication(10.3);
+  tracker.vital({ id: 1, health: 1000, shield: 150 });
+  assert.equal(tracker.shieldTotals(1).absorbed, 350);
+
+  // Decaying shield: drops 40/tick without a marker, then 140 on a combat-marker tick.
+  tracker.replication(10.4);
+  tracker.vital({ id: 1, health: 1000, shield: 400 });
+  tracker.replication(10.5);
+  tracker.vital({ id: 1, health: 1000, shield: 360 }); // 40 natural decay
+  tracker.marker(1);
+  tracker.replication(10.6);
+  tracker.vital({ id: 1, health: 1000, shield: 220 }); // 140 drop - 40 decay = 100 absorbed
+  // Remaining 220 breaks completely into HP loss (1000 -> 900): full 220 absorbed!
+  tracker.replication(10.7);
+  tracker.vital({ id: 1, health: 900, shield: 0, magicShield: 0 }); // 220 + 200 magic shield broke into HP loss
+
+  const totals = tracker.shieldTotals(1);
+  assert.equal(totals.absorbed, 350 + 100 + 220 + 200);
+  assert.equal(totals.grantedSelf, 300);
+  assert.equal(totals.grantedAllies, 200);
+  assert.equal(totals.granted, 500);
+  assert.equal(totals.received, 300);
+  assert.equal(tracker.shieldTotals(2).received, 200);
+});
+
+test('reads Serpent’s Fang from League item data and evaluates mode-aware anti-shield advice', () => {
+  const ids = antiShieldItemIds([
+    { id: 6695, description: '<passive>Shield Reaver</passive> Dealing damage reduces enemy shields.' },
+    { id: 3075, description: 'Applies 40% Wounds.' }
+  ]);
+  assert.deepEqual(ids, [6695]);
+  assert.equal(isAntiShieldItem(6695, new Set(ids)), true);
+  assert.equal(isAntiShieldItem(226695), true);
+  assert.equal(isAntiShieldItem(3075), false);
+
+  // Team-wide Summoner's Rift trigger: 5,000 absorbed across team (14.3% of 35,000 incoming).
+  const srTeam = [
+    { name: 'Lux', side: 'enemy', taken: 10000, shieldAbsorbed: 1800 },
+    { name: 'Karma', side: 'enemy', taken: 10000, shieldAbsorbed: 1700 },
+    { name: 'Jinx', side: 'enemy', taken: 10000, shieldAbsorbed: 1500 }
+  ];
+  const srAdvice = antiShieldAdvice(srTeam, [], { aram: false, localPhysicalShare: 0.85, localMelee: true });
+  assert.equal(srAdvice.teamTriggered, true);
+  assert.equal(srAdvice.recommended, true);
+  assert.equal(srAdvice.forTeammate, false);
+  assert.equal(srAdvice.cutRate, 0.5);
+  assert.equal(shieldedShare(srTeam[0]), 1800 / 11800);
+
+  // Same 5,000 / 14.3% does NOT trigger in ARAM / ARAM Mayhem (needs >=8,000 & >=15%).
+  const aramUnder = antiShieldAdvice(srTeam, [], { aram: true, localPhysicalShare: 0.85, localMelee: false });
+  assert.equal(aramUnder.teamTriggered, false);
+  assert.equal(aramUnder.recommended, false);
+
+  // Heavy ARAM Mayhem team shielding triggers and flags forTeammate when local player is AP.
+  const aramHeavy = [
+    { name: 'Sett', side: 'enemy', taken: 25000, shieldAbsorbed: 12000 },
+    { name: 'Tahm Kench', side: 'enemy', taken: 30000, shieldAbsorbed: 8000 },
+    { name: 'Orianna', side: 'enemy', taken: 15000, shieldAbsorbed: 3000 }
+  ];
+  const aramAdvice = antiShieldAdvice(aramHeavy, [], { aram: true, localPhysicalShare: 0.1, localMelee: false });
+  assert.equal(aramAdvice.teamTriggered, true);
+  assert.equal(aramAdvice.recommended, true);
+  assert.equal(aramAdvice.forTeammate, true);
+  assert.deepEqual(aramAdvice.flaggedNames, ['Sett']);
+
+  // Owned Serpent's Fang on an ally flips recommended to false.
+  const covered = antiShieldAdvice(aramHeavy, [
+    { name: 'Zed', item: 'Serpent’s Fang', side: 'ally', you: false }
+  ], { aram: true });
+  assert.equal(covered.triggered, true);
+  assert.equal(covered.recommended, false);
+  assert.equal(covered.owners.length, 1);
 });

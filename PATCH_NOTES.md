@@ -4,9 +4,11 @@ Short, easy-readable notes for each release, with a quick overview followed by d
 
 ## Unreleased
 
-**Overview:** Introduces the new live Damage Preview tab (with personal breakdowns, damage taken, live Team damage, Takedowns, Healing/anti-heal insights, live lane-by-lane Gold tracking, Always-on tracking, and saved match history), friend match score previews, Auto Lock-In, parallel friend fetching, automatic League hotfix support, and a rewritten Help guide.
+**Overview:** Introduces the new live Damage Preview tab (with personal breakdowns, damage taken, live Team damage, Takedowns, Healing & shields with anti-heal and Serpent's Fang insights, live Penetration value, live lane-by-lane Gold tracking, Always-on tracking, and saved match history), friend match score previews, Auto Lock-In, parallel friend fetching, automatic League hotfix support, and a rewritten Help guide.
 
 **Detailed Patch Notes:**
+- Added live Shields tracking and Serpent’s Fang advice to the Healing card (now Healing & shields): switch between Healing and Shields to see how much damage each champion’s shields blocked, with mode-aware thresholds for Summoner’s Rift vs ARAM / ARAM Mayhem so team-wide or heavy solo shielding triggers Serpent’s Fang recommendations without false alarms.
+- New Penetration card in Damage Preview: tracks every enemy’s live Armor and Magic Resist, adapts to your own main damage type (physical, magic, or hybrid), and compares % Pen against Lethality / Flat Magic Pen with per-enemy damage gain and estimated extra damage so far. Once you buy % Pen, the card flips to show how much bonus damage your current penetration is giving you, and highlights combos like Mortal Reminder when anti-heal is also recommended.
 - Fixed Damage Preview showing generic labels like “Q ability” or raw internal names for abilities whose spells differ from their live ability ID (such as Ryze Q, Azir Q/E, Yasuo Q, Akali E2/R2, Miss Fortune Q bounce, Twisted Fate cards, and many champion passives).
 - Shortened the Fix failed sessions prompt and listed the affected accounts directly in it.
 - Improved live estimate accuracy across Team damage, Gold, and Healing: simultaneous hits now weight attackers by their typical damage instead of splitting 50/50, live Gold fixes late-game Summoner's Rift kill gold, death-streak assist recovery, Twisted Fate's bonus minion gold, and consumed/sold starter gold, and your own Healing card uses exact captured damage taken.

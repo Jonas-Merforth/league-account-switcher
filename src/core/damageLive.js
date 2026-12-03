@@ -5,9 +5,10 @@ import { protocol16_22 } from './liveProtocol.js';
 import { DamageTracker, DEFAULT_FIGHT_GAP } from './damageTracker.js';
 import { DamageSourceNames, championModelName, labelSources } from './damageSources.js';
 import { TeamLiveEstimate } from './damageTeamLive.js';
-import { HealingTracker, antiHealAdvice, isAntiHealItem } from './healingTracker.js';
-import { GoldTracker } from './goldTracker.js';
-import { readHealthUpdates } from './liveReplication.js';
+import { HealingTracker, antiHealAdvice, antiShieldAdvice, isAntiHealItem, isAntiShieldItem } from './healingTracker.js';
+import { GoldTracker, isAramGame } from './goldTracker.js';
+import { PenetrationTracker } from './penetrationTracker.js';
+import { readChampionReplication } from './liveReplication.js';
 
 const RECAP_PAIR_WINDOW_MS = 2;
 const MAX_FIGHT_MARKERS = 100_000;
@@ -36,8 +37,12 @@ export class DamageLive {
     this.teamLiveLoss = 0;
     this.healing = new HealingTracker();
     this.gold = new GoldTracker();
+    this.penetration = new PenetrationTracker();
     this.antiHealItems = null;
     this.antiHealHolders = [];
+    this.antiShieldItems = null;
+    this.antiShieldHolders = [];
+    this.isAram = false;
     this.heroSpawnLoss = false;
     this.owner = null;
     this.actionOwners = new Set();
@@ -82,6 +87,10 @@ export class DamageLive {
       onTakedown: (event) => { this.noteHotfixDecoded(); this.addTakedown(event); },
       onSupport: (event) => {
         this.noteHotfixDecoded();
+        if (event.support === 'shield') {
+          this.healing.shieldGrant(event);
+          return;
+        }
         if (event.support === 'heal') this.healing.heal(event);
         this.teamLive[event.support](event);
       },
@@ -176,6 +185,7 @@ export class DamageLive {
       this.recapCandidate = null;
       this.recapOwnerUpdateAt = undefined;
       this.teamLive = new TeamLiveEstimate();
+      this.penetration.resetHits();
       this.fightMarkers = [];
     }
     this.owner = id;
@@ -199,6 +209,9 @@ export class DamageLive {
         this.hotfixStats.markerOk++;
         this.noteHotfixDecoded();
         this.teamLive.marker(event);
+        if (this.teamLive.teams.has(event.owner) || this.heroes.has(event.owner)) {
+          this.healing.marker(event.owner);
+        }
         if (event.champion && event.owner === this.owner && !this.ownerConflict &&
             event.time !== this.fightMarkers.at(-1)?.time) {
           if (this.fightMarkers.length >= MAX_FIGHT_MARKERS) this.fightMarkers.splice(0, MAX_FIGHT_MARKERS / 2);
@@ -209,9 +222,20 @@ export class DamageLive {
       const { time: tick, vector } = decoder.decodeReplication(fields);
       this.noteHotfixDecoded();
       this.teamLive.replication({ time: tick, at: time });
-      for (const update of readHealthUpdates(vector, (id) => this.teamLive.teams.has(id))) {
-        this.teamLive.health(update);
-        this.healing.health(update);
+      this.healing.replication(tick);
+      const isChampion = (id) => this.teamLive.teams.has(id) || this.heroes.has(id);
+      for (const update of readChampionReplication(vector, isChampion)) {
+        if (update.health !== undefined && this.teamLive.teams.has(update.id)) {
+          this.teamLive.health({ id: update.id, health: update.health });
+        }
+        if (update.health !== undefined || update.shield !== undefined ||
+            update.physShield !== undefined || update.magicShield !== undefined) {
+          this.healing.vital(update);
+        }
+        if (update.armor !== undefined || update.mr !== undefined ||
+            update.bonusArmor !== undefined || update.bonusMr !== undefined) {
+          this.penetration.resist(update);
+        }
       }
     } catch { this.teamLiveLoss++; this.failHotfix(); }
   }
@@ -280,9 +304,11 @@ export class DamageLive {
         .catch(() => {});
     }
     const active = data.activePlayer;
+    if (!this.isAram && isAramGame(data.gameData)) this.isAram = true;
     this.readRosterOrder(data);
     this.readAntiHealHolders(data);
     this.gold.sample(data);
+    this.penetration.sample(data);
     const rosterTeams = new Map();
     for (const player of data.allPlayers || []) {
       const model = championModelName(player);
@@ -343,22 +369,31 @@ export class DamageLive {
       const time = this.gameTimeAt(event.time, 5000);
       if (time === null || time < 0) { this.clockLoss = true; continue; }
       try {
-        this.tracker.add({ id: event.id, time: Math.max(this.tracker.lastTime, time), amount: event.candidateAmount,
+        const added = this.tracker.add({ id: event.id, time: Math.max(this.tracker.lastTime, time), amount: event.candidateAmount,
           packetTime: event.time, incoming, sourceId: String(event.candidateSourceNetId), schools: event.schools,
           targetKind: 'unclassified', targetId: event.candidateTargetNetId,
           ability: incoming ? null : sourceKey(event) });
+        if (added && !incoming) {
+          this.penetration.recordHit({ targetId: event.candidateTargetNetId, schools: event.schools, extraAmount: event.extraAmount });
+        }
       } catch { this.clockLoss = true; }
     }
     this.pending = deferred;
   }
-  // League's item data names the Wounds items. Without it, a built-in list is used.
+  // League's item data names the Wounds and Shield Reaver items. Without it, built-in lists are used.
   setAntiHealItems(ids) {
     this.antiHealItems = Array.isArray(ids) && ids.length ? new Set(ids) : null;
+  }
+  setAntiShieldItems(ids) {
+    this.antiShieldItems = Array.isArray(ids) && ids.length ? new Set(ids) : null;
+  }
+  setPenCatalog(catalog) {
+    this.penetration.setCatalog(catalog);
   }
   setItemPrices(prices) {
     this.gold.setItemPrices(prices);
   }
-  // Players who already apply Wounds, from every player's current items.
+  // Players who already apply Wounds or shield reduction, from every player's current items.
   readAntiHealHolders(data) {
     const active = data.activePlayer;
     const players = data.allPlayers || [];
@@ -366,13 +401,24 @@ export class DamageLive {
       (active?.summonerName && player.summonerName === active.summonerName));
     if (!me || players.length > 20) return;
     const holders = [];
+    const shieldHolders = [];
     for (const player of players) {
-      const item = (Array.isArray(player.items) ? player.items : []).find((entry) => isAntiHealItem(entry?.itemID, this.antiHealItems));
-      if (!item || typeof player.championName !== 'string') continue;
-      holders.push({ name: player.championName.slice(0, 40), item: String(item.displayName || `Item ${item.itemID}`).slice(0, 80),
-        side: player.team === me.team ? 'ally' : 'enemy', you: player === me });
+      if (typeof player.championName !== 'string') continue;
+      const items = Array.isArray(player.items) ? player.items : [];
+      const side = player.team === me.team ? 'ally' : 'enemy';
+      const you = player === me;
+      const name = player.championName.slice(0, 40);
+      const wounds = items.find((entry) => isAntiHealItem(entry?.itemID, this.antiHealItems));
+      if (wounds) {
+        holders.push({ name, item: String(wounds.displayName || `Item ${wounds.itemID}`).slice(0, 80), side, you });
+      }
+      const antiShield = items.find((entry) => isAntiShieldItem(entry?.itemID, this.antiShieldItems));
+      if (antiShield) {
+        shieldHolders.push({ name, item: String(antiShield.displayName || `Item ${antiShield.itemID}`).slice(0, 80), side, you });
+      }
     }
     this.antiHealHolders = holders;
+    this.antiShieldHolders = shieldHolders;
   }
   // League lists the local player first at game time 0. From then on the
   // roster order matches the hero object IDs, which are consecutive.
@@ -457,30 +503,71 @@ export class DamageLive {
   snapshot(target = 'all') {
     const view = this.meterSnapshot(target);
     const healing = this.healingSnapshot(view.incoming?.total);
-    return healing ? { ...view, healing } : view;
+    const penetration = this.penetrationSnapshot({
+      antiHealRecommended: !!healing?.antiHeal?.recommended,
+      antiShieldRecommended: !!healing?.antiShield?.recommended
+    });
+    return { ...view, ...(healing && { healing }), ...(penetration && { penetration }) };
   }
-  // Every champion's healing and health lost since the recording began.
+  // Every champion's healing, shield absorption, and health lost since the recording began.
   healingSnapshot(ownTaken) {
-    if (this.protocolError || !this.healing.events) return null;
+    if (this.protocolError || (!this.healing.events && !this.healing.shieldEvents)) return null;
     const myTeam = this.ownerConflict ? undefined : this.teamLive.teams.get(this.owner);
     const players = [];
+    let enemyPhys = 0;
+    let enemyTotal = 0;
     for (const [id, model] of this.heroes) {
       if (!this.rosterModels.has(model)) continue;
       const team = this.teamLive.teams.get(id);
+      const side = myTeam && team ? (team === myTeam ? 'ally' : 'enemy') : 'unknown';
       const you = !!myTeam && id === this.owner;
       const totals = this.healing.totals(id);
+      const shields = this.healing.shieldTotals(id);
       if (you && Number.isFinite(ownTaken) && ownTaken > 0) totals.taken = ownTaken;
+      if (side === 'enemy') {
+        const hit = this.penetration.targets.get(id);
+        if (hit) {
+          enemyPhys += hit.physical;
+          enemyTotal += hit.physical + hit.magic + hit.true;
+        }
+      }
       players.push({ name: this.rosterNames.get(model) || model,
-        side: myTeam && team ? (team === myTeam ? 'ally' : 'enemy') : 'unknown',
-        you, ...totals });
+        side, you, ...totals,
+        shieldAbsorbed: shields.absorbed,
+        shieldGranted: shields.granted,
+        shieldSelf: shields.grantedSelf,
+        shieldAllies: shields.grantedAllies,
+        shieldReceived: shields.received });
     }
     if (!players.length) return null;
     const firstPacket = this.firstPacketAt == null ? null : this.gameTimeAt(this.firstPacketAt, Infinity);
     const startedAt = Math.max(0, this.tracker.gameId !== null ? this.tracker.startedAt : firstPacket ?? 0);
     const duration = this.lastGameTime === null ? null : Math.max(0, this.lastGameTime - startedAt);
-    return { players, startedAt, duration, partial: startedAt > 0,
-      gaps: this.clockLoss || this.teamLiveLoss > 0 || this.wire.stats.missing > 0 || this.wire.stats.fragmentLoss > 0,
-      antiHeal: antiHealAdvice(players, this.antiHealHolders) };
+    const localPhysicalShare = enemyTotal >= 300 ? enemyPhys / enemyTotal : null;
+    return { players, startedAt, duration, partial: startedAt > 0, aram: this.isAram,
+      gaps: this.clockLoss || this.teamLiveLoss > 0 || (this.wire?.stats.missing || 0) > 0 || (this.wire?.stats.fragmentLoss || 0) > 0,
+      antiHeal: antiHealAdvice(players, this.antiHealHolders),
+      antiShield: antiShieldAdvice(players, this.antiShieldHolders, {
+        aram: this.isAram, localPhysicalShare, localMelee: this.penetration.localMelee
+      }) };
+  }
+  // Live enemy resistances and penetration value for the local player's damage split.
+  penetrationSnapshot({ antiHealRecommended = false, antiShieldRecommended = false } = {}) {
+    if (this.protocolError || this.ownerConflict || !this.owner) return null;
+    const myTeam = this.teamLive.teams.get(this.owner);
+    if (!myTeam) return null;
+    const enemies = [];
+    for (const [id, model] of this.heroes) {
+      if (!this.rosterModels.has(model)) continue;
+      const team = this.teamLive.teams.get(id);
+      if (!team || team === myTeam) continue;
+      enemies.push({ id, name: this.rosterNames.get(model) || model });
+    }
+    if (!enemies.length) return null;
+    const snap = this.penetration.snapshot({ enemies, gameTime: this.lastGameTime, antiHealRecommended, antiShieldRecommended });
+    if (!snap) return null;
+    return { ...snap,
+      gaps: this.clockLoss || this.teamLiveLoss > 0 || (this.wire?.stats.missing || 0) > 0 || (this.wire?.stats.fragmentLoss || 0) > 0 };
   }
   meterSnapshot(target) {
     if (this.protocolError) return { detail: this.protocolError };

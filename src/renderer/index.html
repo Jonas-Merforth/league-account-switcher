@@ -284,14 +284,39 @@
       </article>
       <article id="damageHealing" class="damage-card">
         <header class="damage-card-head">
-          <h3>Healing</h3>
+          <h3>Healing &amp; shields</h3>
           <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source hidden">Reported</span></span>
         </header>
+        <div class="damage-controls">
+          <div class="damage-seg" role="radiogroup" aria-label="Healing and shields view">
+            <label title="See how much every champion heals, on themselves and on teammates, plus anti-heal advice."><input type="radio" name="healingView" value="healing" checked><span>Healing</span></label>
+            <label title="See estimated damage absorbed by every champion’s shields, plus Serpent’s Fang advice."><input type="radio" name="healingView" value="shields"><span>Shields</span></label>
+          </div>
+        </div>
         <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
         <div class="damage-antiheal hidden" role="status"><strong class="damage-antiheal-title"></strong><span class="damage-antiheal-text"></span></div>
+        <div class="damage-antiheal damage-antishield hidden" role="status"><strong class="damage-antishield-title"></strong><span class="damage-antishield-text"></span></div>
         <div class="damage-type-legend damage-heal-legend hidden"><span data-type="heal-self">Self</span><span data-type="heal-allies">Allies</span><span class="damage-heal-legend-note">% = damage taken that was healed back</span></div>
+        <div class="damage-type-legend damage-shield-legend hidden"><span data-type="shield-absorbed">Absorbed</span><span class="damage-heal-legend-note">% = incoming damage blocked by shields</span></div>
         <div class="damage-team-list"></div>
-        <p class="damage-empty">Start tracking to see everyone’s healing.</p>
+        <p class="damage-empty">Start tracking to see everyone’s healing and shields.</p>
+      </article>
+      <article id="damagePen" class="damage-card">
+        <header class="damage-card-head">
+          <h3>Penetration</h3>
+          <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source hidden" title="Live enemy Armor and MR from game traffic combined with your outgoing damage and penetration stats">Live stats</span></span>
+        </header>
+        <div class="damage-controls pen-controls hidden">
+          <div class="damage-seg" role="radiogroup" aria-label="Penetration comparison">
+            <label title="Compare percentage penetration against each enemy’s live resistance."><input type="radio" name="penView" value="percent" checked><span class="pen-seg-a">% Pen</span></label>
+            <label title="Compare flat penetration or Lethality against each enemy’s live resistance."><input type="radio" name="penView" value="flat"><span class="pen-seg-b">Flat Pen</span></label>
+          </div>
+        </div>
+        <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
+        <div class="damage-antiheal damage-pen-advice hidden" role="status"><strong class="damage-pen-advice-title"></strong><span class="damage-pen-advice-text"></span></div>
+        <div class="damage-type-legend damage-pen-legend hidden"><span class="pen-legend-primary"></span><span class="damage-heal-legend-note pen-legend-note"></span></div>
+        <ol class="damage-breakdown pen-enemy-list"></ol>
+        <p class="damage-empty">Start tracking to see enemy Armor, MR, and penetration value.</p>
       </article>
       <article id="damageTaken" class="damage-card">
         <header class="damage-card-head">
@@ -326,7 +351,8 @@
         <p id="damageRetentionDetails"></p>
         <p>Damage is counted the way League counts it, including overkill, so totals match the end-of-game stats.</p>
         <p>Full match compares everyone at the same spectator timestamp and uses Match History after the game. Takedowns updates from your own client when a champion dies. It adds the damage League credits to each assister and the killer’s final hit. Other hits by the killer and fights where the target survives are outside that subtotal.</p>
-        <p>Healing counts every heal League reports for all ten champions, including heals on teammates. The percentage compares it with the health each champion lost. Anti-heal advice appears when an enemy heals back at least a quarter of the damage they take and nobody on your team has a Wounds item yet.</p>
+        <p>Healing &amp; shields counts every heal League reports for all ten champions and estimates damage absorbed by shields during combat. Anti-heal triggers when an enemy heals back at least a quarter of the damage they take; Serpent’s Fang advice uses mode-aware team and carry shield share thresholds.</p>
+        <p>Penetration reads every visible enemy’s live Armor and Magic Resist and compares % Pen and Lethality / Flat Magic Pen against your actual damage split and targets, or shows how much bonus damage your current pen is giving you.</p>
         <p>Gold tracks your own total directly from your live gold and items, estimates other players from passive income, CS, kills, assists, objectives and visible items, and updates retroactively from League’s spectator feed (then Match History after the match).</p>
         <p id="damageRecordingDetails" class="damage-about-meta"></p>
       </details>

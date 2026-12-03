@@ -10,8 +10,9 @@ import { normalizePlatformId } from './spectator/regions.js';
 import { discardTemporaryCapture } from './damageTemporaryFiles.js';
 import { DEFAULT_FIGHT_GAP } from './damageTracker.js';
 import { readChampionScriptNames } from './damageSources.js';
-import { antiHealItemIds } from './healingTracker.js';
+import { antiHealItemIds, antiShieldItemIds } from './healingTracker.js';
 import { goldFromMatch, itemPriceMap } from './goldTracker.js';
+import { penItemCatalog } from './penetrationTracker.js';
 import { TeamDamageFeed, damageBeforeRecording, fillFinalChampionNames, matchPlayerIds, readTeamSession, teamFromKeyframe, teamFromLive, teamFromMatch, teamFromTakedowns } from './damageTeam.js';
 
 function readGameLogHeader(file) {
@@ -75,12 +76,12 @@ function damageView(recording, target, { gap, finalized } = {}) {
     if (latestFight && finalized) latestFight.active = false;
   }
   return { meter: meter || null, incoming: live?.incoming || null, dealt: live?.dealt || null, meterStatus: live?.detail || null,
-    healing: live?.healing || null };
+    healing: live?.healing || null, penetration: live?.penetration || null };
 }
 
-// Healing does not depend on the target filter, so saved games keep one copy.
+// Healing and penetration do not depend on the target filter, so saved games keep one copy.
 function championScope(recording, options) {
-  const { healing, ...view } = damageView(recording, 'champion', options);
+  const { healing, penetration, ...view } = damageView(recording, 'champion', options);
   return view;
 }
 
@@ -241,6 +242,8 @@ export class DamageRecorder {
       { readSpellNames: this.readSpellNames });
     if (this.itemNames) this.live.sourceNames.addItemNames(this.itemNames);
     this.live.setAntiHealItems(this.antiHealItems);
+    this.live.setAntiShieldItems(this.antiShieldItems);
+    if (this.penCatalog) this.live.setPenCatalog(this.penCatalog);
     if (this.itemPrices) this.live.setItemPrices(this.itemPrices);
     this.finalized = false;
     try {
@@ -340,9 +343,13 @@ export class DamageRecorder {
       if (!Array.isArray(items) || !items.length || this.itemNames) return;
       this.itemNames = items.map((item) => ({ id: item?.id, name: item?.name }));
       this.antiHealItems = antiHealItemIds(items);
+      this.antiShieldItems = antiShieldItemIds(items);
+      this.penCatalog = penItemCatalog(items);
       this.itemPrices = itemPriceMap(items);
       this.live?.sourceNames.addItemNames(this.itemNames);
       this.live?.setAntiHealItems(this.antiHealItems);
+      this.live?.setAntiShieldItems(this.antiShieldItems);
+      this.live?.setPenCatalog(this.penCatalog);
       this.live?.setItemPrices(this.itemPrices);
     }).catch(() => {});
   }

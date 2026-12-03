@@ -6,6 +6,13 @@ const DAMAGE_EVENT_BYTES = 96;
 const HEAL_SCHEMA = 0x7c044fe1;
 const HEAL_KIND = 75;
 const HEAL_EVENT_BYTES = 52;
+// Shield grant events arrive for all ten champions. Kind 241 is owned by the
+// shielded target and kind 242 by the granter; both carry granter (offset 8),
+// target (offset 12) and amount (offset 16).
+const SHIELD_SCHEMA = 0x8f7f3f4e;
+const SHIELD_RECEIVED_KIND = 241;
+const SHIELD_GRANTED_KIND = 242;
+const SHIELD_EVENT_BYTES = 20;
 
 function decodeBody(vector, decodeByte) {
   const size = vector.length;
@@ -15,13 +22,24 @@ function decodeBody(vector, decodeByte) {
 }
 
 // The live team estimate adds heals back to turn a health change into damage,
-// and the healing meter credits them to the healer.
-function decodeHeal(owner, schema, kind, vector, decodeByte) {
-  if (schema !== HEAL_SCHEMA || kind !== HEAL_KIND || vector.length !== HEAL_EVENT_BYTES) return null;
-  const body = decodeBody(vector, decodeByte);
-  const targetId = body.readUInt32LE(4);
-  const amount = body.readFloatLE(24);
-  return owner && targetId && Number.isFinite(amount) && amount > 0 ? { support: 'heal', sourceId: owner, targetId, amount } : null;
+// and the healing meter credits them to the healer. Shield events credit
+// granted/received shields without affecting TeamLiveEstimate.
+function decodeSupport(owner, schema, kind, vector, decodeByte) {
+  if (schema === HEAL_SCHEMA && kind === HEAL_KIND && vector.length === HEAL_EVENT_BYTES) {
+    const body = decodeBody(vector, decodeByte);
+    const targetId = body.readUInt32LE(4);
+    const amount = body.readFloatLE(24);
+    return owner && targetId && Number.isFinite(amount) && amount > 0 ? { support: 'heal', sourceId: owner, targetId, amount } : null;
+  }
+  if (schema === SHIELD_SCHEMA && (kind === SHIELD_RECEIVED_KIND || kind === SHIELD_GRANTED_KIND) && vector.length === SHIELD_EVENT_BYTES) {
+    const body = decodeBody(vector, decodeByte);
+    const sourceId = body.readUInt32LE(8);
+    const targetId = body.readUInt32LE(12);
+    const amount = body.readFloatLE(16);
+    return sourceId && targetId && Number.isFinite(amount) && amount > 0 && amount < 1_000_000
+      ? { support: 'shield', kind, sourceId, targetId, amount } : null;
+  }
+  return null;
 }
 
 export function decodeCombatBody(owner, schema, kind, vector, decodeByte) {
@@ -29,7 +47,7 @@ export function decodeCombatBody(owner, schema, kind, vector, decodeByte) {
   const kill = schema === 0xd83b6b03 && kind === 4;
   // Kind 86 can duplicate 87 and can also describe non-champion events.
   const assist = schema === 0x7c689a48 && kind === 87;
-  if (!personal && !kill && !assist) return decodeHeal(owner, schema, kind, vector, decodeByte);
+  if (!personal && !kill && !assist) return decodeSupport(owner, schema, kind, vector, decodeByte);
   const size = vector.length;
   if (size !== (kill ? 108 : assist ? 36 : DAMAGE_EVENT_BYTES)) throw new RangeError('Unexpected damage event body size');
   const body = decodeBody(vector, decodeByte);
