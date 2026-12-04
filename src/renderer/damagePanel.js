@@ -672,7 +672,9 @@ function renderPenetration(pen, state) {
   }
 
   const hybrid = pen.primarySchool === 'hybrid';
-  const school = hybrid ? (penView === 'flat' ? 'magic' : 'physical') : pen.defaultSchool;
+  const firstHybrid = pen.defaultSchool === 'magic' ? 'magic' : 'physical';
+  const secondHybrid = firstHybrid === 'magic' ? 'physical' : 'magic';
+  const school = hybrid ? (penView === 'flat' ? secondHybrid : firstHybrid) : pen.defaultSchool;
   const mode = hybrid ? 'percent' : (penView === 'flat' ? 'flat' : 'percent');
   const bench = pen.benchmarks[school];
   const curPen = pen.currentPen[school];
@@ -681,8 +683,11 @@ function renderPenetration(pen, state) {
 
   controls.classList.remove('hidden');
   if (hybrid) {
-    card.querySelector('.pen-seg-a').textContent = `Armor (${percent.format(pen.benchmarks.physical.percent)})`;
-    card.querySelector('.pen-seg-b').textContent = `Magic (${percent.format(pen.benchmarks.magic.percent)})`;
+    const hybridLabel = (side) => pen.currentPen[side]?.hasCompleted
+      ? `Your ${side === 'magic' ? 'Magic' : 'Armor'} pen`
+      : `${side === 'magic' ? 'Magic' : 'Armor'} (${percent.format(pen.benchmarks[side].percent)})`;
+    card.querySelector('.pen-seg-a').textContent = hybridLabel(firstHybrid);
+    card.querySelector('.pen-seg-b').textContent = hybridLabel(secondHybrid);
   } else {
     card.querySelector('.pen-seg-a').textContent = curPen.hasCompleted ? 'Your pen' : bench.percentLabel;
     card.querySelector('.pen-seg-b').textContent = bench.flatLabel;

@@ -224,10 +224,14 @@ export function penetrationAdvice({
       .filter((enemy) => enemy[school].pctPenGain > 0 && (school === 'physical' ? enemy.armor : enemy.mr) !== null)
       .sort((a, b) => b[school].pctPenGain - a[school].pctPenGain)[0];
     const topRes = topTarget ? Math.round(school === 'physical' ? topTarget.armor : topTarget.mr) : null;
-    const topNote = topTarget && topRes != null
-      ? ` (up to +${formatPct(topTarget[school].pctPenGain)} vs ${topTarget.name}, ${topRes} ${resistName})` : '';
-    const hybridNote = primarySchool === 'hybrid'
-      ? ` (~+${formatPct(stats.pctPenGain * share)} total dmg across your ${formatPct(share)} ${schoolName} split)` : '';
+    const topClause = topTarget && topRes != null
+      ? `up to +${formatPct(topTarget[school].pctPenGain)} vs ${topTarget.name}, ${topRes} ${resistName}` : '';
+    const hybridClause = primarySchool === 'hybrid'
+      ? `~+${formatPct(stats.pctPenGain * share)} total across your ${formatPct(share)} ${schoolName} split` : '';
+    const detailNote = [hybridClause, topClause].filter(Boolean).join('; ');
+    const paren = detailNote ? ` (${detailNote})` : '';
+    const topParen = topClause ? ` (${topClause})` : '';
+    const hybridParen = hybridClause ? ` (${hybridClause})` : '';
 
     if (school === 'physical' && antiHealRecommended) {
       return {
@@ -235,7 +239,7 @@ export function penetrationAdvice({
         kind: 'mortal-reminder',
         school,
         title: 'Armor pen + anti-heal (Mortal Reminder)',
-        text: `${bench.percentLabel} adds +${formatPct(stats.pctPenGain)} physical dmg${hybridNote} and enemies have heavy healing — Mortal Reminder covers both${topNote}.`
+        text: `${bench.percentLabel} adds +${formatPct(stats.pctPenGain)} physical dmg${hybridParen} and enemies have heavy healing — Mortal Reminder covers both${topParen}.`
       };
     }
 
@@ -244,7 +248,7 @@ export function penetrationAdvice({
       kind: 'percent-pen',
       school,
       title: school === 'physical' ? '% Armor Pen recommended' : '% Magic Pen recommended',
-      text: `${bench.percentLabel} (${pctItemExamples}) adds +${formatPct(stats.pctPenGain)} ${schoolName} dmg${hybridNote}${topNote}.`
+      text: `${bench.percentLabel} (${pctItemExamples}) adds +${formatPct(stats.pctPenGain)} ${schoolName} dmg${paren}.`
     };
   }
 

@@ -196,7 +196,8 @@ test('handles hybrid and true-damage-heavy profiles cleanly', () => {
   assert.equal(hybridSnap.primarySchool, 'hybrid');
   assert.equal(hybridSnap.defaultSchool, 'magic');
   assert.equal(hybridSnap.advice.kind, 'percent-pen');
-  assert.match(hybridSnap.advice.text, /total dmg/);
+  assert.match(hybridSnap.advice.text, /\(~.*\btotal\b.*; up to \+/);
+  assert.equal(hybridSnap.advice.text.includes(') ('), false);
 
   const trueDmg = new PenetrationTracker();
   trueDmg.resist({ id: 1, armor: 220, mr: 150 });
