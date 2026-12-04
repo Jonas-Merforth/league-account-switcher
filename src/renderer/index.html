@@ -59,7 +59,7 @@
       <span>Chat</span>
       <span id="chatTabBadge" class="tab-badge chat-tab-badge hidden">0</span>
     </button>
-    <button id="tabDamage" class="tab-btn hidden" data-tab="damage" type="button">Damage <small>Preview</small></button>
+    <button id="tabDamage" class="tab-btn hidden" data-tab="damage" type="button">Live Stats</button>
   </nav>
 
   <section id="settingsPanel" class="settings-panel hidden">
@@ -136,7 +136,7 @@
     <div class="setting-row">
       <div class="setting-label">
         <label for="liveClientFeatures">Live client features</label>
-        <span class="setting-hint" id="liveClientFeaturesHint">Hover over friends in a match to see delayed scores, and track damage in your own matches.</span>
+        <span class="setting-hint" id="liveClientFeaturesHint">Hover over friends in a match to see delayed scores, and track live stats in your own matches.</span>
       </div>
       <span class="setting-control">
         <input type="checkbox" id="liveClientFeatures" aria-describedby="liveClientFeaturesHint" />
@@ -183,8 +183,8 @@
     <section id="damageTabPanel" class="tab-panel damage-panel hidden">
       <div class="damage-head">
         <div class="damage-heading">
-          <h2>Damage meter</h2>
-          <p id="damageCoverage" class="damage-sub" aria-live="polite">Start tracking to see your damage.</p>
+          <h2>Live Stats</h2>
+          <p id="damageCoverage" class="damage-sub" aria-live="polite">Start tracking to see your live stats.</p>
         </div>
         <button id="damageToggle" class="btn primary" type="button">Start tracking</button>
       </div>

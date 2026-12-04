@@ -4,16 +4,16 @@ Short, easy-readable notes for each release, with a quick overview followed by d
 
 ## Unreleased
 
-**Overview:** Introduces the new live Damage Preview tab (with personal breakdowns, damage taken, live Team damage, Takedowns, Healing & shields with anti-heal and Serpent's Fang insights, live Penetration value, live lane-by-lane Gold tracking, Always-on tracking, and saved match history), friend match score previews, Auto Lock-In, parallel friend fetching, automatic League hotfix support, and a rewritten Help guide.
+**Overview:** Introduces the new Live Stats tab (with personal damage breakdowns, damage taken, live Team damage, Takedowns, Healing & shields with anti-heal and Serpent's Fang insights, live Penetration value, live lane-by-lane Gold tracking, collapsible cards, Always-on tracking, and saved match history), friend match score previews, Auto Lock-In, parallel friend fetching, automatic League hotfix support, and a rewritten Help guide.
 
 **Detailed Patch Notes:**
-- Damage Preview cards can now be collapsed down to their top summary (headline totals, type bars, team gold bar, and anti-heal / Serpent’s Fang / penetration advice banners), with Collapse all and Expand all buttons at the top and remembered per-card state.
+- Live Stats cards can now be collapsed down to their top summary (headline totals, type bars, team gold bar, and anti-heal / Serpent’s Fang / penetration advice banners), with Collapse all and Expand all buttons at the top and remembered per-card state.
 - Added live Shields tracking and Serpent’s Fang advice to the Healing card (now Healing & shields): switch between Healing and Shields to see how much damage each champion’s shields blocked, with mode-aware thresholds for Summoner’s Rift vs ARAM / ARAM Mayhem so team-wide or heavy solo shielding triggers Serpent’s Fang recommendations without false alarms.
-- New Penetration card in Damage Preview: tracks every enemy’s live Armor and Magic Resist, adapts to your own main damage type (physical, magic, or hybrid), and compares % Pen against Lethality / Flat Magic Pen with per-enemy damage gain and estimated extra damage so far. Once you buy % Pen, the card flips to show how much bonus damage your current penetration is giving you (splitting % Pen vs Lethality / Flat Magic Pen per enemy when you stack both), and highlights combos like Mortal Reminder when anti-heal is also recommended.
-- Fixed Damage Preview showing generic labels like “Q ability” or raw internal names for abilities whose spells differ from their live ability ID (such as Ryze Q, Azir Q/E, Yasuo Q, Akali E2/R2, Miss Fortune Q bounce, Twisted Fate cards, and many champion passives).
+- New Penetration card in Live Stats: tracks every enemy’s live Armor and Magic Resist, adapts to your own main damage type (physical, magic, or hybrid), and compares % Pen against Lethality / Flat Magic Pen with per-enemy damage gain and estimated extra damage so far. Once you buy % Pen, the card flips to show how much bonus damage your current penetration is giving you (splitting % Pen vs Lethality / Flat Magic Pen per enemy when you stack both), and highlights combos like Mortal Reminder when anti-heal is also recommended.
+- Fixed Live Stats showing generic labels like “Q ability” or raw internal names for abilities whose spells differ from their live ability ID (such as Ryze Q, Azir Q/E, Yasuo Q, Akali E2/R2, Miss Fortune Q bounce, Twisted Fate cards, and many champion passives).
 - Shortened the Fix failed sessions prompt and listed the affected accounts directly in it.
 - Improved live estimate accuracy across Team damage, Gold, and Healing: simultaneous hits now weight attackers by their typical damage instead of splitting 50/50, live Gold fixes late-game Summoner's Rift kill gold, death-streak assist recovery, Twisted Fate's bonus minion gold, and consumed/sold starter gold, and your own Healing card uses exact captured damage taken.
-- New Gold card in Damage Preview: shows total team gold with a two-color comparison bar on top and live gold for every player below (including unspent gold), lined up lane vs lane (Top vs Top, Jungle vs Jungle, etc.). Switch to Compact mode to keep the team gold bar on top and show only you vs your lane opponent. Estimates update retroactively from the spectator feed and switch to Match History totals after the match.
+- New Gold card in Live Stats: shows total team gold with a two-color comparison bar on top and live gold for every player below (including unspent gold), lined up lane vs lane (Top vs Top, Jungle vs Jungle, etc.). Switch to Compact mode to keep the team gold bar on top and show only you vs your lane opponent. Estimates update retroactively from the spectator feed and switch to Match History totals after the match.
 - Fixed Team damage falling back to enemy-only damage taken in matches with champions like Seraphine or Aatrox when the spectator feed hasn't arrived yet.
 - League hotfixes on a supported patch now keep working automatically in the Damage tab and friend scores, and stop with an unsupported notice if a hotfix ever changes game packet layouts.
 - The active account shows that you're signed in. When Friends renews a saved session, Accounts remembers the check after you leave Friends or restart the app.
@@ -21,7 +21,7 @@ Short, easy-readable notes for each release, with a quick overview followed by d
 - The Help guide was rewritten to be shorter and easier to follow, and now covers Friends, Chat, Queue Relay and the Damage tab.
 - Hover over Full match, Takedowns, or the Team damage badges to see what the numbers include and where they come from.
 - Damage tracking defaults to Always on and stays ready for the next match after your PC wakes from sleep.
-- New Healing card in Damage Preview: see how much every champion heals, on themselves and on teammates, and how much of the damage they take they heal back. When an enemy out-heals your damage and nobody on your team has anti-heal yet, the card suggests buying it.
+- New Healing card in Live Stats: see how much every champion heals, on themselves and on teammates, and how much of the damage they take they heal back. When an enemy out-heals your damage and nobody on your team has anti-heal yet, the card suggests buying it.
 - Fixed damage tracking failing when started right after restarting the app. It now waits a few seconds for the previous recorder to close.
 - Friends now fetches selected accounts in parallel by default. You can turn off Aggressive friend fetching in Settings.
 - Auto Lock-In locks your hovered champion in the final second of your pick turn by default. Choose Instant in Settings to lock as soon as you hover on your turn, or turn Auto Lock-In off in the toolbar.
@@ -31,12 +31,12 @@ Short, easy-readable notes for each release, with a quick overview followed by d
 - Fixed Always on damage tracking sometimes stopping when League was still closing the previous match.
 - Installed builds save compact damage history. The raw packet capture is temporary while tracking.
 - Damage tracking now has an Always on mode that records each new match until you stop tracking or quit the app.
-- Pick a saved game in Damage Preview to reopen its damage, fights and team totals.
+- Pick a saved game in Live Stats to reopen its damage, fights and team totals.
 - Fixed champion names disappearing from the final Team damage scoreboard.
 - Team damage now leads with your place, like “2nd of 5 on your team”, colored gold, silver or bronze for the top three. Your row is highlighted with your place, and the card also shows your place in the whole game.
 - Tracked game and Latest fight show your top 5 damage sources. Click “Show more” to see the rest.
 - Fixed the Damage tab and friend scores saying the patch is unsupported after League's 26.23 hotfixes.
-- The new Live client features switch is on by default and controls friend score previews and the Damage Preview tab.
+- The new Live client features switch is on by default and controls friend score previews and the Live Stats tab.
 - The live part of Team damage is more accurate. It now accounts for healing, and whenever a champion dies it corrects the fight using League’s own kill and assist numbers.
 - Fixed two cases where the live part of Team damage could be off: your finishing blow could wipe out a teammate’s damage on that kill, and damage could be counted twice for a moment when the confirmed totals updated.
 - Team damage now keeps up with the game. On top of the confirmed totals, each player's bar gets a live part for the damage since then, estimated from the hits your game sees, so the card no longer runs half a minute or more behind. Estimated numbers are marked with “≈” and are replaced by the confirmed ones as they arrive. Your own damage stays exact.
@@ -62,10 +62,10 @@ Short, easy-readable notes for each release, with a quick overview followed by d
 - The Damage tab can show League’s exact fight time when the Death Recap arrives just before or after the rest of the death update.
 - The live fight timer counts both hitting and being hit by champions. It keeps running between hits, so the duration is closer to League’s Death Recap.
 - The latest fight card uses League’s Death Recap fight time when you die. It estimates the duration again when you start a new champion fight.
-- The Damage preview shows observed damage for the tracked game and the latest fight. It includes damage types, known abilities, and a configurable pause between fights.
-- The Damage preview defaults to Champions and lets you switch to All targets.
+- Live Stats shows observed damage for the tracked game and the latest fight. It includes damage types, known abilities, and a configurable pause between fights.
+- Live Stats defaults to Champions and lets you switch to All targets.
 - The Champions view shows when damage is still being decoded or the targets are unknown.
-- The Damage preview labels reported damage and shows how many seconds each DPS value covers.
+- Live Stats labels reported damage and shows how many seconds each DPS value covers.
 - The full-game card uses League’s Match History totals once they’re available. Jungle and minion hits no longer extend the latest champion fight.
 
 ## v1.0.25 - 2026-10-16

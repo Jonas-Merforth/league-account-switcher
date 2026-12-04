@@ -20,7 +20,7 @@ export function resolveDamageProtocol(log) {
   const match = version?.match(/\b(\d+\.\d+\.\d+)\.(\d+)\b/);
   if (!match) return null;
   const resolved = resolveProtocolForBuild(match[0]);
-  if (!resolved) throw new Error('This League patch is unsupported by the Damage preview.');
+  if (!resolved) throw new Error('This League patch is unsupported by Live Stats.');
   return resolved;
 }
 

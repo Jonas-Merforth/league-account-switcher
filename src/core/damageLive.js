@@ -61,7 +61,7 @@ export class DamageLive {
   }
   failHotfix() {
     if (!this.unverifiedHotfix || this.protocolError) return;
-    this.protocolError = 'This League hotfix changed game packets and is unsupported by the Damage preview.';
+    this.protocolError = 'This League hotfix changed game packets and is unsupported by Live Stats.';
   }
   checkHotfixHealth() {
     if (!this.unverifiedHotfix || this.protocolError || !this.wire) return;

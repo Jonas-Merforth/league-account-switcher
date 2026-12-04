@@ -8,7 +8,7 @@ champion select, friends and chat.
   <tr>
     <td valign="top"><img src="docs/screenshots/accounts.png" alt="Accounts tab" width="260" /></td>
     <td valign="top"><img src="docs/screenshots/friends.png" alt="Friends tab" width="260" /></td>
-    <td valign="top"><img src="docs/screenshots/damage.png" alt="Damage Preview tab" width="260" /></td>
+    <td valign="top"><img src="docs/screenshots/damage.png" alt="Live Stats tab" width="260" /></td>
   </tr>
 </table>
 
@@ -104,9 +104,9 @@ If you are in a lobby and the leader also uses Account Switcher, **Start via lea
 starts matchmaking for the whole lobby without waiting for them. Leaders can turn this off with the
 **Allow lobby members with Queue Relay to start matchmaking** switch.
 
-### Damage Preview
+### Live Stats
 
-The **Damage** tab tracks your damage while you play:
+The **Live Stats** tab tracks your match stats while you play:
 
 - Your total damage, split into physical, magic and true, with a list of what dealt it (abilities,
   items, runes, summoner spells).

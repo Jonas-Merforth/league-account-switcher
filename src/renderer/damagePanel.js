@@ -988,7 +988,7 @@ function render(recordingState) {
   const coverage = meter
     ? [meter.targetScope, meter.partial && `tracked from ${clock(meter.startedAt)}`, meter.gaps && 'partial coverage',
       meter.missed && `${whole.format(meter.missed)} missing packets`].filter(Boolean).join(' · ')
-    : state.meterStatus || (state.busy ? 'Waiting for game data.' : 'Start tracking to see your damage.');
+    : state.meterStatus || (state.busy ? 'Waiting for game data.' : 'Start tracking to see your live stats.');
   get('damageCoverage').textContent = coverage.charAt(0).toUpperCase() + coverage.slice(1);
   get('damageCoverage').classList.toggle('warn', !!(meter?.partial || meter?.gaps));
   const matchTotal = state.matchTotals?.[targetScope];
