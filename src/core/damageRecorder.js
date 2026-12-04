@@ -544,9 +544,9 @@ export class DamageRecorder {
     for (const timer of this.matchRetries) clearTimeout(timer);
     this.matchRetries.clear();
     this.stop();
-    // Keep the heartbeat alive while the helper stops and converts its own capture.
+    // Keep the heartbeat alive while the helper stops and releases its lock.
     const deadline = Date.now() + 60000;
-    while ((this.capture.busy || this.pending) && Date.now() < deadline) {
+    while ((this.capture.busy || this.pending || this.capture.helper?.responded) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     clearInterval(this.timer);

@@ -61,6 +61,7 @@
 .damage-link:disabled { opacity: .4; cursor: default; }
 
 .damage-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.damage-bulk-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
 .damage-select { flex: 1; min-width: 135px; display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
 .damage-mode-select { flex: 0 1 126px; min-width: 112px; }
 .damage-select select {
@@ -95,6 +96,36 @@
 .damage-card-head:hover .damage-grip { opacity: .9; }
 .damage-grip:focus-visible { opacity: 1; outline: 2px solid var(--gold); outline-offset: 2px; }
 .damage-card-head h3 { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; }
+.damage-collapse {
+  flex: none;
+  display: grid; place-items: center;
+  width: 22px; height: 22px; margin: -2px -4px -2px 0; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.damage-collapse::before {
+  content: "›";
+  font-size: 16px; line-height: 1; font-weight: 600;
+  transform: rotate(90deg);
+  transition: transform .15s ease;
+}
+.damage-collapse:hover { color: var(--text); background: var(--panel-3); }
+.damage-collapse:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.damage-card.is-collapsed { gap: 8px; }
+.damage-card.is-collapsed .damage-collapse::before { transform: rotate(0deg); }
+.damage-card.is-collapsed > :is(
+  .damage-controls,
+  .damage-breakdown,
+  .damage-team-list,
+  .gold-matchups,
+  .damage-more,
+  .damage-card-foot,
+  .damage-heal-legend,
+  .damage-shield-legend,
+  .damage-pen-legend,
+  .damage-empty
+) {
+  display: none;
+}
 .damage-chips { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .damage-chip {
   padding: 2px 8px; border-radius: 999px;
@@ -163,7 +194,9 @@
 .damage-split { display: flex; gap: 1px; height: 100%; min-width: 0; border-radius: inherit; overflow: hidden; }
 .damage-split i { display: block; height: 100%; min-width: 0; }
 .damage-split [data-type="physical"] { background: var(--dmg-physical); }
+.damage-split [data-type="physical-flat"] { background: #f3c19b; }
 .damage-split [data-type="magic"] { background: var(--dmg-magic); }
+.damage-split [data-type="magic-flat"] { background: #b4cdfb; }
 .damage-split [data-type="true"] { background: var(--dmg-true); }
 .damage-split [data-type="final-hit"] { background: var(--muted); }
 .damage-split [data-type="live"] { background: repeating-linear-gradient(90deg, var(--row-color) 0 2px, transparent 2px 4px); }
@@ -199,8 +232,11 @@
 .damage-antiheal[data-tone="info"] { background: color-mix(in srgb, var(--blue) 10%, transparent); border-color: color-mix(in srgb, var(--blue) 32%, transparent); }
 .damage-antiheal[data-tone="info"] :is(.damage-antiheal-title, .damage-antishield-title, .damage-pen-advice-title) { color: #67d7ea; }
 .damage-pen-legend [data-type="physical"] { --type-color: var(--dmg-physical); }
+.damage-pen-legend [data-type="physical-flat"] { --type-color: #f3c19b; }
 .damage-pen-legend [data-type="magic"] { --type-color: var(--dmg-magic); }
+.damage-pen-legend [data-type="magic-flat"] { --type-color: #b4cdfb; }
 .pen-row { grid-template-columns: 24px minmax(0, 1fr) auto 46px; }
+.pen-split-detail { grid-column: 2 / -1; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .pen-resist {
   margin-left: 6px; padding: 1px 5px; border-radius: 999px;
   font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums;

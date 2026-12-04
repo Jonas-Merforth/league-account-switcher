@@ -4,6 +4,7 @@ import {
   PenetrationTracker,
   combinePercentPen,
   currentPenBoost,
+  currentPenSplit,
   damageMultiplier,
   effectiveResist,
   normalizeLivePercentPen,
@@ -206,4 +207,75 @@ test('handles hybrid and true-damage-heavy profiles cleanly', () => {
   assert.equal(trueSnap.primarySchool, 'true');
   assert.equal(trueSnap.advice.kind, 'true-heavy');
   assert.equal(trueSnap.advice.tone, 'info');
+});
+
+test('keeps single-item owned wording and splits % pen vs Lethality/flat pen when multiple sources are active', () => {
+  // Exact additive decomposition: Lethality dominates on 80 Armor, % Pen dominates on 250 Armor.
+  const squishy = currentPenSplit(80, { percent: 0.35, flat: 36 });
+  assert.ok(Math.abs(squishy.total - currentPenBoost(80, { percent: 0.35, flat: 36 })) < 1e-9);
+  assert.ok(Math.abs(squishy.percent + squishy.flat - squishy.total) < 1e-9);
+  assert.ok(squishy.flat > squishy.percent);
+
+  const tank = currentPenSplit(250, { percent: 0.35, flat: 36 });
+  assert.ok(Math.abs(tank.total - currentPenBoost(250, { percent: 0.35, flat: 36 })) < 1e-9);
+  assert.ok(tank.percent > tank.flat);
+
+  const enemies = [
+    { id: 1, name: 'Jinx' },
+    { id: 2, name: 'Ornn' }
+  ];
+
+  // Single pen item (LDR only, 0 Lethality): concise item wording, hasMultipleSources = false.
+  const single = new PenetrationTracker();
+  single.resist({ id: 1, armor: 80, mr: 45 });
+  single.resist({ id: 2, armor: 250, mr: 120 });
+  single.sample({
+    activePlayer: {
+      riotId: 'Me#1',
+      championStats: { attackDamage: 250, abilityPower: 0, armorPenetrationPercent: 0.65, physicalLethality: 0 }
+    },
+    allPlayers: [{ riotId: 'Me#1', items: [{ itemID: 3036, displayName: 'Lord Dominik’s Regards' }] }]
+  });
+  single.recordHit({ targetId: 2, schools: { physical: 1500, magic: 0, true: 0 }, extraAmount: 2437 });
+  const singleSnap = single.snapshot({ enemies, gameTime: 1400 });
+  assert.equal(singleSnap.currentPen.physical.hasMultipleSources, false);
+  assert.match(singleSnap.advice.text, /^Lord Dominik’s Regards adds \+/);
+
+  // Lethality assassin with Serylda's Grudge (35%) + 36 Lethality: combined banner + per-enemy split!
+  const assassin = new PenetrationTracker();
+  assassin.resist({ id: 1, armor: 80, mr: 45 });
+  assassin.resist({ id: 2, armor: 250, mr: 120 });
+  assassin.sample({
+    activePlayer: {
+      riotId: 'Me#1',
+      championStats: { attackDamage: 300, abilityPower: 0, armorPenetrationPercent: 0.65, physicalLethality: 36 }
+    },
+    allPlayers: [{ riotId: 'Me#1', items: [{ itemID: 6694, displayName: 'Serylda’s Grudge' }] }]
+  });
+  assassin.recordHit({ targetId: 1, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 320 });
+  assassin.recordHit({ targetId: 2, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 2530 });
+  const assassinSnap = assassin.snapshot({ enemies, gameTime: 1500 });
+  assert.equal(assassinSnap.currentPen.physical.hasMultipleSources, true);
+  assert.match(assassinSnap.advice.text, /^35% \+ 36 Lethality \(Serylda’s Grudge\) adds \+/);
+  const jinx = assassinSnap.enemies.find((e) => e.name === 'Jinx').physical;
+  const ornn = assassinSnap.enemies.find((e) => e.name === 'Ornn').physical;
+  assert.ok(jinx.currentFlatBoost > jinx.currentPctBoost);
+  assert.ok(ornn.currentPctBoost > ornn.currentFlatBoost);
+  assert.ok(Math.abs((jinx.currentPctBonusDmg + jinx.currentFlatBonusDmg) - jinx.currentBonusDmg) < 1e-6);
+  assert.ok(Math.abs((ornn.currentPctBonusDmg + ornn.currentFlatBonusDmg) - ornn.currentBonusDmg) < 1e-6);
+
+  // Black Cleaver (0% static pen) + 36 Lethality credits both rather than attributing Lethality to Cleaver alone.
+  const cleaver = new PenetrationTracker();
+  cleaver.resist({ id: 1, armor: 100, mr: 45 });
+  cleaver.sample({
+    activePlayer: {
+      riotId: 'Me#1',
+      championStats: { attackDamage: 240, abilityPower: 0, armorPenetrationPercent: 1.0, physicalLethality: 36 }
+    },
+    allPlayers: [{ riotId: 'Me#1', items: [{ itemID: 3071, displayName: 'Black Cleaver' }] }]
+  });
+  cleaver.recordHit({ targetId: 1, schools: { physical: 1500, magic: 0, true: 0 }, extraAmount: 960 });
+  const cleaverSnap = cleaver.snapshot({ enemies: [{ id: 1, name: 'Jinx' }], gameTime: 1400 });
+  assert.equal(cleaverSnap.currentPen.physical.hasMultipleSources, true);
+  assert.match(cleaverSnap.advice.text, /^36 Lethality \+ Black Cleaver adds \+/);
 });

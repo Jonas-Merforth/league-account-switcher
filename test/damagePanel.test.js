@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CARD_IDS, mergeCardOrder } from '../src/renderer/damagePanel.js';
+import { CARD_IDS, mergeCardOrder, normalizeCollapsedCards } from '../src/renderer/damagePanel.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -48,4 +48,11 @@ test('default Damage tab card order matches index.html', () => {
     'damageDealt'
   ]);
   assert.deepEqual(htmlOrder, CARD_IDS);
+});
+
+test('normalizeCollapsedCards keeps only unique known card IDs', () => {
+  assert.deepEqual(normalizeCollapsedCards(['damageGold', 'unknown', 'damageGold', 'damagePen']),
+    ['damageGold', 'damagePen']);
+  assert.deepEqual(normalizeCollapsedCards(null), []);
+  assert.deepEqual(normalizeCollapsedCards('damageGold'), []);
 });

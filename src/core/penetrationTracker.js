@@ -88,6 +88,19 @@ export function currentPenBoost(resist, currentPen) {
   return penGain(resist, { percent: 0, flat: 0 }, currentPen);
 }
 
+// Additive split of currentPenBoost into the % pen stage and the flat pen /
+// Lethality stage (which applies after % pen). percent + flat === total.
+export function currentPenSplit(resist, currentPen) {
+  if (!Number.isFinite(resist)) return { total: 0, percent: 0, flat: 0 };
+  const m0 = damageMultiplier(effectiveResist(resist, 0, 0));
+  if (!(m0 > 0)) return { total: 0, percent: 0, flat: 0 };
+  const mPct = damageMultiplier(effectiveResist(resist, currentPen?.percent, 0));
+  const mAll = damageMultiplier(effectiveResist(resist, currentPen?.percent, currentPen?.flat));
+  const percent = Math.max(0, (mPct - m0) / m0);
+  const flat = Math.max(0, (mAll - mPct) / m0);
+  return { total: percent + flat, percent, flat };
+}
+
 // Combine an existing % pen stat with a candidate completed % pen item.
 // Upgrading a component replaces the component's pen; innate kit % pen (when no
 // component is owned) stacks multiplicatively.
@@ -204,7 +217,21 @@ export function penetrationAdvice({
 
   // 1) Already own a completed % pen item: show live value instead of nagging.
   if (cur.hasCompleted) {
-    const ownedLabel = cur.itemName || (cur.percent > 0 ? `${formatPct(cur.percent)} ${school === 'physical' ? 'Armor' : 'Magic'} Pen` : `${school === 'physical' ? 'Armor' : 'Magic'} shred`);
+    const flatUnit = school === 'physical' ? 'Lethality' : 'flat Magic Pen';
+    const penName = school === 'physical' ? 'Armor Pen' : 'Magic Pen';
+    const hasFlat = cur.flat >= 1;
+    const hasExtraPct = cur.percent > bench.percent + 0.02;
+    let ownedLabel;
+    if (cur.percent > 0 && hasFlat) {
+      const base = `${formatPct(cur.percent)} + ${Math.round(cur.flat)} ${flatUnit}`;
+      ownedLabel = cur.itemName ? `${base} (${cur.itemName})` : base;
+    } else if (cur.percent <= 0 && hasFlat) {
+      ownedLabel = cur.itemName ? `${Math.round(cur.flat)} ${flatUnit} + ${cur.itemName}` : `${Math.round(cur.flat)} ${flatUnit}`;
+    } else if (hasExtraPct) {
+      ownedLabel = cur.itemName ? `${formatPct(cur.percent)} ${penName} (${cur.itemName} + bonuses)` : `${formatPct(cur.percent)} ${penName}`;
+    } else {
+      ownedLabel = cur.itemName || (cur.percent > 0 ? `${formatPct(cur.percent)} ${penName}` : `${school === 'physical' ? 'Armor' : 'Magic'} shred`);
+    }
     const parts = [];
     if (stats.currentBoost >= 0.01) parts.push(`adds +${formatPct(stats.currentBoost)} ${schoolName} dmg right now`);
     if (stats.currentBonusDmg >= 100) parts.push(`+${formatWhole(stats.currentBonusDmg)} bonus dmg so far`);
@@ -377,8 +404,10 @@ export class PenetrationTracker {
       this.targets.set(id, bucket = {
         physical: 0, magic: 0, true: 0, mitigated: 0,
         physMitigated: 0, magicMitigated: 0,
-        physCurrentBonus: 0, physPctExtra: 0, physFlatExtra: 0,
-        magicCurrentBonus: 0, magicPctExtra: 0, magicFlatExtra: 0
+        physCurrentBonus: 0, physCurrentPctBonus: 0, physCurrentFlatBonus: 0,
+        physPctExtra: 0, physFlatExtra: 0,
+        magicCurrentBonus: 0, magicCurrentPctBonus: 0, magicCurrentFlatBonus: 0,
+        magicPctExtra: 0, magicFlatExtra: 0
       });
     }
     return bucket;
@@ -423,10 +452,15 @@ export class PenetrationTracker {
   }
 
   accrueCounterfactual(bucket, prefix, amount, resist, curPen, benchPct, benchFlat) {
-    const m0 = damageMultiplier(resist);
+    const m0 = damageMultiplier(effectiveResist(resist, 0, 0));
+    const mPct = damageMultiplier(effectiveResist(resist, curPen.percent, 0));
     const mCur = damageMultiplier(effectiveResist(resist, curPen.percent, curPen.flat));
     if (mCur > m0 && mCur > 0) {
-      bucket[`${prefix}CurrentBonus`] += amount * (1 - m0 / mCur);
+      const pctBonus = Math.max(0, amount * ((mPct - m0) / mCur));
+      const flatBonus = Math.max(0, amount * ((mCur - mPct) / mCur));
+      bucket[`${prefix}CurrentPctBonus`] += pctBonus;
+      bucket[`${prefix}CurrentFlatBonus`] += flatBonus;
+      bucket[`${prefix}CurrentBonus`] += pctBonus + flatBonus;
     }
     const nextPct = { percent: combinePercentPen(curPen.percent, benchPct, curPen), flat: curPen.flat };
     const nextFlat = { percent: curPen.percent, flat: curPen.flat + benchFlat };
@@ -460,20 +494,28 @@ export class PenetrationTracker {
         if (resist === null) {
           return {
             effectiveResist: null, reduction: null,
-            currentBoost: 0, currentBonusDmg: bucket?.[`${prefix}CurrentBonus`] || 0,
+            currentBoost: 0, currentPctBoost: 0, currentFlatBoost: 0,
+            currentBonusDmg: bucket?.[`${prefix}CurrentBonus`] || 0,
+            currentPctBonusDmg: bucket?.[`${prefix}CurrentPctBonus`] || 0,
+            currentFlatBonusDmg: bucket?.[`${prefix}CurrentFlatBonus`] || 0,
             pctPenGain: 0, pctPenExtraDmg: bucket?.[`${prefix}PctExtra`] || 0,
             flatPenGain: 0, flatPenExtraDmg: bucket?.[`${prefix}FlatExtra`] || 0
           };
         }
         const eff = effectiveResist(resist, curPen.percent, curPen.flat);
+        const split = currentPenSplit(resist, curPen);
         const nextPct = { percent: combinePercentPen(curPen.percent, benchPct, curPen), flat: curPen.flat };
         const nextFlat = { percent: curPen.percent, flat: curPen.flat + benchFlat };
         return {
           effectiveResist: eff,
           reduction: mitigationShare(eff),
-          currentBoost: currentPenBoost(resist, curPen),
+          currentBoost: split.total,
+          currentPctBoost: split.percent,
+          currentFlatBoost: split.flat,
           currentBonusDmg: bucket?.[`${prefix}CurrentBonus`] || 0,
-          pctPenGain: curPen.hasCompleted ? currentPenBoost(resist, curPen) : penGain(resist, curPen, nextPct),
+          currentPctBonusDmg: bucket?.[`${prefix}CurrentPctBonus`] || 0,
+          currentFlatBonusDmg: bucket?.[`${prefix}CurrentFlatBonus`] || 0,
+          pctPenGain: curPen.hasCompleted ? split.total : penGain(resist, curPen, nextPct),
           pctPenExtraDmg: bucket?.[`${prefix}PctExtra`] || 0,
           flatPenGain: penGain(resist, curPen, nextFlat),
           flatPenExtraDmg: bucket?.[`${prefix}FlatExtra`] || 0
@@ -538,7 +580,11 @@ export class PenetrationTracker {
         avgResist: unweightedResist,
         weightedResist: avg((row) => row[resistKey]),
         currentBoost: avg((row) => row[school].currentBoost),
+        currentPctBoost: avg((row) => row[school].currentPctBoost),
+        currentFlatBoost: avg((row) => row[school].currentFlatBoost),
         currentBonusDmg: rows.reduce((sum, row) => sum + row[school].currentBonusDmg, 0),
+        currentPctBonusDmg: rows.reduce((sum, row) => sum + row[school].currentPctBonusDmg, 0),
+        currentFlatBonusDmg: rows.reduce((sum, row) => sum + row[school].currentFlatBonusDmg, 0),
         pctPenGain: avg((row) => row[school].pctPenGain),
         pctPenExtraDmg: rows.reduce((sum, row) => sum + row[school].pctPenExtraDmg, 0),
         flatPenGain: avg((row) => row[school].flatPenGain),
@@ -578,8 +624,16 @@ export class PenetrationTracker {
     };
 
     const currentPen = {
-      physical: { ...this.currentPen.physical },
-      magic: { ...this.currentPen.magic }
+      physical: {
+        ...this.currentPen.physical,
+        hasMultipleSources: this.currentPen.physical.flat >= 1 && (this.currentPen.physical.percent > 0 || this.currentPen.physical.hasCompleted) ||
+          this.currentPen.physical.percent > this.catalog.physicalPercent + 0.02
+      },
+      magic: {
+        ...this.currentPen.magic,
+        hasMultipleSources: this.currentPen.magic.flat >= 1 && (this.currentPen.magic.percent > 0 || this.currentPen.magic.hasCompleted) ||
+          this.currentPen.magic.percent > this.catalog.magicPercent + 0.02
+      }
     };
 
     const totals = {

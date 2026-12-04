@@ -596,6 +596,26 @@ function runSelfTest() {
 app.on('window-all-closed', () => {
   if (process.platform !== 'win32') app.quit();
 });
+
+// Ensure Ctrl+C in dev mode or terminal termination stops the elevated Damage
+// recorder immediately instead of waiting for its 30s heartbeat timeout.
+let terminationHandled = false;
+function handleTerminationSignal() {
+  if (terminationHandled) return;
+  terminationHandled = true;
+  try { damageRecorder.stop(); } catch { /* Best-effort stop signal for the helper. */ }
+  app.quit();
+}
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
+  process.on(signal, handleTerminationSignal);
+}
+process.on('message', (message) => {
+  if (message?.type === 'dev-shutdown') handleTerminationSignal();
+});
+process.on('exit', () => {
+  try { damageRecorder.stop(); } catch { /* Best-effort synchronous stop signal. */ }
+});
+
 app.on('before-quit', (event) => {
   isQuitting = true;
   if (!shutdownComplete) event.preventDefault();

@@ -22,6 +22,7 @@ let panelActive = false;
 // Long source lists show the top rows until expanded. Collapsed on every start.
 const COLLAPSED_ROWS = 5;
 const expandedCards = new Set();
+const collapsedCards = new Set();
 const lastCards = new Map();
 const get = (id) => document.getElementById(id);
 const whole = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
@@ -583,13 +584,15 @@ function renderHealing(healing, state) {
 
 const formatSignedPct = (value) => value >= 0.005 ? `+${percent.format(value)}` : '0%';
 
-function penEnemyRow(enemy, school, mode, isOwnedView, bench, maxGain) {
+function penEnemyRow(enemy, school, mode, isOwnedView, showOwnedSplit, bench, maxGain) {
   const resist = school === 'physical' ? enemy.armor : enemy.mr;
   const stats = enemy[school];
   const resistCode = school === 'physical' ? 'AR' : 'MR';
   const resistName = school === 'physical' ? 'Armor' : 'MR';
+  const flatName = school === 'physical' ? 'Lethality' : 'Flat';
   const gain = isOwnedView ? stats.currentBoost : mode === 'flat' ? stats.flatPenGain : stats.pctPenGain;
   const extra = isOwnedView ? stats.currentBonusDmg : mode === 'flat' ? stats.flatPenExtraDmg : stats.pctPenExtraDmg;
+  const hasSplit = showOwnedSplit && resist != null && stats.currentPctBoost != null && stats.currentFlatBoost != null && gain > 0;
   const highlight = isOwnedView
     ? (gain >= 0.05 ? ' is-owned-gain' : '')
     : (gain >= 0.20 ? ' is-high-gain' : '');
@@ -604,7 +607,15 @@ function penEnemyRow(enemy, school, mode, isOwnedView, bench, maxGain) {
   const bar = element('span', 'damage-row-bar');
   const split = element('span', 'damage-split');
   split.style.width = `${resist != null && maxGain > 0 && gain > 0 ? Math.max(2, (gain / maxGain) * 100) : 0}%`;
-  if (resist != null && gain > 0) {
+  if (hasSplit) {
+    for (const [type, value] of [[school, stats.currentPctBoost], [`${school}-flat`, stats.currentFlatBoost]]) {
+      if (!(value > 0)) continue;
+      const segment = element('i');
+      segment.dataset.type = type;
+      segment.style.width = `${(value / gain) * 100}%`;
+      split.append(segment);
+    }
+  } else if (resist != null && gain > 0) {
     const segment = element('i');
     segment.dataset.type = school;
     segment.style.width = '100%';
@@ -619,6 +630,14 @@ function penEnemyRow(enemy, school, mode, isOwnedView, bench, maxGain) {
   row.append(badge, name, element('span', 'damage-row-value', valueText),
     element('span', 'damage-row-share', subText), bar);
 
+  if (hasSplit) {
+    const pctPart = `% Pen ${formatSignedPct(stats.currentPctBoost)}` +
+      (stats.currentPctBonusDmg >= 10 ? ` (+${whole.format(stats.currentPctBonusDmg)})` : '');
+    const flatPart = `${flatName} ${formatSignedPct(stats.currentFlatBoost)}` +
+      (stats.currentFlatBonusDmg >= 10 ? ` (+${whole.format(stats.currentFlatBonusDmg)})` : '');
+    row.append(element('small', 'pen-split-detail', `${pctPart} · ${flatPart}`));
+  }
+
   const tipParts = [enemy.name];
   if (resist != null) {
     tipParts.push(`${Math.round(resist)} ${resistName}` +
@@ -627,8 +646,13 @@ function penEnemyRow(enemy, school, mode, isOwnedView, bench, maxGain) {
         : stats.reduction != null ? ` (${percentOf(stats.reduction)} reduced)` : ''));
   }
   if (isOwnedView) {
-    tipParts.push(`Your pen: ${formatSignedPct(stats.currentBoost)}` +
-      (stats.currentBonusDmg >= 10 ? ` (+${whole.format(stats.currentBonusDmg)} bonus dmg)` : ''));
+    if (hasSplit) {
+      tipParts.push(`Your pen: ${formatSignedPct(stats.currentBoost)} (% Pen ${formatSignedPct(stats.currentPctBoost)}, ${flatName} ${formatSignedPct(stats.currentFlatBoost)})` +
+        (stats.currentBonusDmg >= 10 ? ` (+${whole.format(stats.currentBonusDmg)} bonus dmg)` : ''));
+    } else {
+      tipParts.push(`Your pen: ${formatSignedPct(stats.currentBoost)}` +
+        (stats.currentBonusDmg >= 10 ? ` (+${whole.format(stats.currentBonusDmg)} bonus dmg)` : ''));
+    }
   } else {
     tipParts.push(`${bench.percentLabel}: ${formatSignedPct(stats.pctPenGain)}` +
       (stats.pctPenExtraDmg >= 10 ? ` (+${whole.format(stats.pctPenExtraDmg)} dmg)` : ''));
@@ -695,12 +719,20 @@ function renderPenetration(pen, state) {
 
   const headlineGain = isOwnedView ? stats.currentBoost : mode === 'flat' ? stats.flatPenGain : stats.pctPenGain;
   const headlineExtra = isOwnedView ? stats.currentBonusDmg : mode === 'flat' ? stats.flatPenExtraDmg : stats.pctPenExtraDmg;
+  const showOwnedSplit = isOwnedView && curPen.percent > 0 && curPen.flat >= 1 && stats.currentPctBoost != null;
   card.querySelector('.damage-value').textContent = formatSignedPct(headlineGain);
 
   const schoolName = school === 'physical' ? 'physical' : 'magic';
+  const flatLabelShort = school === 'physical' ? 'Lethality' : 'Flat MPen';
   const details = [];
   if (isOwnedView) {
-    details.push(`${schoolName} dmg from ${curPen.itemName || 'your pen'}`);
+    if (showOwnedSplit) {
+      details.push(`${schoolName} dmg from ${percent.format(curPen.percent)} + ${Math.round(curPen.flat)} ${flatLabelShort}`);
+    } else if (curPen.hasMultipleSources && curPen.percent > 0) {
+      details.push(`${schoolName} dmg from ${percent.format(curPen.percent)} ${school === 'physical' ? 'Armor' : 'Magic'} Pen`);
+    } else {
+      details.push(`${schoolName} dmg from ${curPen.itemName || 'your pen'}`);
+    }
   } else {
     details.push(`${schoolName} dmg with ${mode === 'flat' ? bench.flatLabel : bench.percentLabel}`);
   }
@@ -731,8 +763,17 @@ function renderPenetration(pen, state) {
 
   legend.classList.remove('hidden');
   const primaryLegend = card.querySelector('.pen-legend-primary');
+  const secondaryLegend = card.querySelector('.pen-legend-secondary');
   primaryLegend.dataset.type = school;
-  primaryLegend.textContent = `${school === 'physical' ? 'Armor' : 'Magic Resist'} · avg ${Math.round(stats.weightedResist)}`;
+  if (showOwnedSplit) {
+    primaryLegend.textContent = `% Pen (${formatSignedPct(stats.currentPctBoost)})`;
+    secondaryLegend.dataset.type = `${school}-flat`;
+    secondaryLegend.textContent = `${flatLabelShort} (${formatSignedPct(stats.currentFlatBoost)})`;
+    secondaryLegend.classList.remove('hidden');
+  } else {
+    primaryLegend.textContent = `${school === 'physical' ? 'Armor' : 'Magic Resist'} · avg ${Math.round(stats.weightedResist)}`;
+    secondaryLegend.classList.add('hidden');
+  }
   card.querySelector('.pen-legend-note').textContent = isOwnedView
     ? 'Right = bonus dmg from your pen'
     : 'Right = est. extra dmg (or % reduced)';
@@ -745,7 +786,7 @@ function renderPenetration(pen, state) {
     return isOwnedView ? s.currentBoost : mode === 'flat' ? s.flatPenGain : s.pctPenGain;
   });
   const maxGain = Math.max(0.05, ...gains);
-  list.replaceChildren(...sorted.map((enemy) => penEnemyRow(enemy, school, mode, isOwnedView, bench, maxGain)));
+  list.replaceChildren(...sorted.map((enemy) => penEnemyRow(enemy, school, mode, isOwnedView, showOwnedSplit, bench, maxGain)));
   empty.classList.add('hidden');
 }
 
@@ -1062,6 +1103,51 @@ function moveCard(card, step) {
   saveCardOrder();
 }
 
+export function normalizeCollapsedCards(saved, validIds = CARD_IDS) {
+  if (!Array.isArray(saved)) return [];
+  return [...new Set(saved.filter((id) => validIds.includes(id)))];
+}
+
+function saveCollapsedCards() {
+  try { localStorage.setItem('damageCollapsedCards', JSON.stringify([...collapsedCards])); } catch { /* Storage unavailable. */ }
+}
+
+function syncCollapseButtons() {
+  const list = cards();
+  const total = list.length;
+  let collapsedCount = 0;
+  for (const card of list) {
+    const collapsed = collapsedCards.has(card.id);
+    if (collapsed) collapsedCount++;
+    card.classList.toggle('is-collapsed', collapsed);
+    const btn = card.querySelector('.damage-collapse');
+    if (btn) {
+      const title = card.querySelector('.damage-card-head h3')?.textContent || 'card';
+      btn.setAttribute('aria-expanded', String(!collapsed));
+      btn.setAttribute('aria-label', `${collapsed ? 'Expand' : 'Collapse'} the ${title} card`);
+      btn.title = collapsed ? 'Expand card' : 'Collapse card';
+    }
+  }
+  const collapseAll = get('damageCollapseAll');
+  const expandAll = get('damageExpandAll');
+  if (collapseAll) collapseAll.disabled = total === 0 || collapsedCount === total;
+  if (expandAll) expandAll.disabled = total === 0 || collapsedCount === 0;
+}
+
+function setCardCollapsed(id, collapsed) {
+  if (collapsed) collapsedCards.add(id);
+  else collapsedCards.delete(id);
+  saveCollapsedCards();
+  syncCollapseButtons();
+}
+
+function setAllCardsCollapsed(collapsed) {
+  collapsedCards.clear();
+  if (collapsed) for (const card of cards()) collapsedCards.add(card.id);
+  saveCollapsedCards();
+  syncCollapseButtons();
+}
+
 // Cards reorder by dragging their header, or with the arrow keys on the grip.
 function setupCardOrder() {
   let saved = null;
@@ -1071,6 +1157,10 @@ function setupCardOrder() {
   if (Array.isArray(saved)) {
     for (const id of mergeCardOrder(saved, CARD_IDS)) about.before(get(id));
   }
+  let savedCollapsed = null;
+  try { savedCollapsed = JSON.parse(localStorage.getItem('damageCollapsedCards')); } catch { /* Storage unavailable. */ }
+  for (const id of normalizeCollapsedCards(savedCollapsed, CARD_IDS)) collapsedCards.add(id);
+
   let dragged = null;
   const panel = get('damageTabPanel');
   panel.addEventListener('dragover', (event) => { if (dragged) event.preventDefault(); });
@@ -1088,9 +1178,22 @@ function setupCardOrder() {
       moveCard(card, event.key === 'ArrowUp' ? -1 : 1);
       grip.focus();
     });
+    const toggle = element('button', 'damage-collapse');
+    toggle.type = 'button';
+    toggle.draggable = false;
+    toggle.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setCardCollapsed(card.id, !collapsedCards.has(card.id));
+    });
     head.prepend(grip);
+    head.append(toggle);
     head.draggable = true;
+    head.addEventListener('click', (event) => {
+      if (event.target.closest('button')) return;
+      setCardCollapsed(card.id, !collapsedCards.has(card.id));
+    });
     head.addEventListener('dragstart', (event) => {
+      if (event.target.closest('.damage-collapse')) { event.preventDefault(); return; }
       dragged = card;
       card.classList.add('dragging');
       event.dataTransfer.effectAllowed = 'move';
@@ -1108,6 +1211,9 @@ function setupCardOrder() {
       else card.before(dragged);
     });
   }
+  get('damageCollapseAll')?.addEventListener('click', () => setAllCardsCollapsed(true));
+  get('damageExpandAll')?.addEventListener('click', () => setAllCardsCollapsed(false));
+  syncCollapseButtons();
 }
 
 function bind(id, action) {

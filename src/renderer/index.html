@@ -214,6 +214,10 @@
           <label><input type="radio" name="damageTargets" value="champion" checked><span>Champions</span></label>
           <label><input type="radio" name="damageTargets" value="all"><span>All targets</span></label>
         </div>
+        <div class="damage-bulk-actions">
+          <button id="damageCollapseAll" class="damage-link" type="button" title="Collapse all cards to their summary">Collapse all</button>
+          <button id="damageExpandAll" class="damage-link" type="button" title="Expand all cards to show full breakdowns">Expand all</button>
+        </div>
       </div>
       <article id="damageTotal" class="damage-card">
         <header class="damage-card-head">
@@ -314,7 +318,7 @@
         </div>
         <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
         <div class="damage-antiheal damage-pen-advice hidden" role="status"><strong class="damage-pen-advice-title"></strong><span class="damage-pen-advice-text"></span></div>
-        <div class="damage-type-legend damage-pen-legend hidden"><span class="pen-legend-primary"></span><span class="damage-heal-legend-note pen-legend-note"></span></div>
+        <div class="damage-type-legend damage-pen-legend hidden"><span class="pen-legend-primary"></span><span class="pen-legend-secondary hidden"></span><span class="damage-heal-legend-note pen-legend-note"></span></div>
         <ol class="damage-breakdown pen-enemy-list"></ol>
         <p class="damage-empty">Start tracking to see enemy Armor, MR, and penetration value.</p>
       </article>
