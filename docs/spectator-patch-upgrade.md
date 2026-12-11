@@ -812,8 +812,8 @@ and several wire orders rotated.
 | --- | ---: | ---: | --- |
 | Hero statistics | 313 | 539 | Table-free wire byte mutation; 1,263-byte payload still writes a reversed 1,260-byte vector to native `+0x10` with unchanged score, gold and damage offsets. |
 | Hero spawn / roster | 88 | 110 | Model moved to native `+0x10` (sel 0 reverse, sel 1 outside-in, sel 3 forward); entity ID moved to `+0x40` (shared NetID helper `0x101083470`); observer form still omits owner. |
-| Rift turrets | 921 | 52 | Canonical name moved to native `+0x10` (all three non-empty encodings write reverse); destroyed state at `+0x29` (`first & 2`: `0x45` destroyed, `0xb6` standing). |
-| Combat event | 172 | 1104 | Envelope selectors rotated and body vector now writes **forwards** (`decodeCombatBody(..., false)`). All five body schemas (`DAMAGE`, `HEAL`, `SHIELD`, `KILL`, `ASSIST`) are unchanged. |
+| Rift turrets | 921 | 52 | Canonical name moved to native `+0x10` (all three non-empty encodings write reverse) and now appends a trailing `_<entityId>` suffix (`Turret_T<Order|Chaos>_L<lane>_P<pos>_<hash>_0_<id>`); destroyed state at `+0x29` (`first & 2`: `0x45` destroyed, `0xb6` standing). |
+| Combat event | 172 | 1104 | Envelope selectors rotated and body vector now writes **forwards** (`decodeCombatBody(..., { reverse: false, killSize: 112, shieldReceivedKind: 243, shieldGrantedKind: 244 })`). `DAMAGE` (96, kind 24/25), `HEAL` (52, kind 75), `SHIELD` (20), and `ASSIST` (36, kind 87) sizes stayed unchanged; `KILL` (`0xd83b6b03`, kind 4) grew from 108 to **112 bytes** (4-byte field inserted at offset 12, shifting victim ID `12→16` and final-hit damage `104→108`), and `SHIELD` (`0x8f7f3f4e`) kinds shifted by +2 (`241→243` target-owned, `242→244` granter-owned). |
 | Nested batch | 314 | 599 | Presence bits flipped (`!(flags & 1)`, `!(flags & 2)`), length varints switched to continuation bit 128, and **both** lengths and body now unfold outside-in. |
 | Outgoing owner action | 693 | 785 | Outgoing client-to-server packet (`0x311`) verified from the matching stack constructor (`0x100110fb0`, vtable `0x102401708`). |
 | Death Recap / owner | 502 / 408 | 997 / 314 | Outgoing entry at `+0x10` (`second & 0x20`), fight duration at `+0x40` (LE float). Detail fields reordered: `true` at `+0x08` (BE), `magic` at `+0x10` (LE), `physical` at `+0x14` (BE); `+0x1c` is a varint integer, not a damage float. |
@@ -837,14 +837,38 @@ and runs against synthetic keyframes.
   deserializers in Unicorn, covering every selector value (0–7), flag bit,
   default constant, continuation bit, string order, and float endianness with
   zero mismatches.
-- Pending live validation: no 16.24 live game recording, observer capture, or
-  `.rofl` replay was available on disk at upgrade time. Live/replay checks
-  (`verifyLivePatch.mjs`, `teamChunks16_22.mjs`, `teamTakedowns16_22.mjs`,
-  `auditDamageEstimates.mjs`, `secondaryTimestamp` confirmation on real 16.24
-  keyframes, replication bank 2/3/5 checks, observer transport version check,
-  and same-clock visible scoreboard / Match History comparisons across Solo,
-  Flex, Draft, and ARAM Mayhem) remain pending until the first 16.24 games are
-  recorded.
+- Live 16.24 validation (three real 16.24.846.9498 captures: one Practice Tool
+  and two full ARAM Mayhem / KIWI games, 615,594 dispatched packets combined):
+  - **Exact Match History agreement:** Both ARAM Mayhem games matched Match
+    History to the exact integer on champion damage dealt (`30,027` and `19,923`
+    across all three schools) and damage taken (`15,483` and `31,017` across all
+    three schools) with zero missing packets and zero fragment loss.
+  - **Spectator feed & live estimate:** All 66 spectator chunks (31 + 35) and
+    100 keyframes (47 + 53) decoded with zero rejected rows and zero unreadable
+    frames. `auditDamageEstimates.mjs` scored scoreboard mean misses of `196` vs
+    `2,644` delayed alone (7.4%, 75/79 team leaders right) and `114` vs `1,690`
+    delayed alone (6.7%, 69/74 team leaders right), with all 19 Death Recaps
+    decoded (6 + 13).
+  - **Combat body catches fixed from live traffic:** Live captures caught both
+    the `KILL` (`0xd83b6b03`, kind 4) body growth (`108 → 112` bytes, shifting
+    victim ID `12 → 16` and final-hit damage `104 → 108`) and the `SHIELD`
+    (`0x8f7f3f4e`) kind shift (`241/242 → 243/244`, verified 39/39 on ally
+    shields). Replaying both games after the fixes decodes all kills (106 + 119
+    final hits), assists (282 + 221), heals (3,884 + 1,738), and shield grants
+    (504 + 138 events).
+  - **Rift turret name suffix caught from live traffic:** Live 16.24 captures
+    (all 24 Summoner's Rift turrets in Practice Tool and 30 Howling Abyss
+    turrets across three ARAM Mayhem games) revealed that 16.24 appends a
+    trailing `_<entityId>` suffix to canonical turret names
+    (`Turret_T<Order|Chaos>_L<lane>_P<pos>_<hash>_0_<id>`), which previously
+    caused `league-16.24-scoreboard-v1` to reject Rift keyframes at
+    `Unrecognized Rift turret.`. Updating the regex to allow `_\d+` (and
+    correcting `typeBytes[2]`'s final XOR from `0x7f` with `cont=0` to `255`
+    with standard `cont=128` to match `0x1010447a0`) verified all 24 captured
+    Rift turrets cleanly (`{ 100: 0, 200: 0 }`).
+  - **Still pending:** Live Summoner's Rift observer keyframes with destroyed
+    towers (Solo/Flex/Draft), `verifyLivePatch.mjs` on real Rift keyframes,
+    and a same-clock visible friend scoreboard check.
 
 ## Required exact comparisons
 

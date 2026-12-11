@@ -50,16 +50,18 @@ grammar.
   Observer blocks omit the leading owner field and join spawns to packet-539
   stat vectors by entity ID.
 - Packet **52** carries the canonical turret name at native `+0x10` (all three
-  non-empty encodings write in reverse) and destroyed state at `+0x29`
-  (`first & 2`: `0x45` destroyed, `0xb6` standing). All 24 unique Rift
-  positions (including two standing fountains) and exact cursor bounds are
-  required.
+  non-empty encodings write in reverse; 16.24 appends a trailing `_<entityId>`
+  suffix after `_0`) and destroyed state at `+0x29` (`first & 2`: `0x45`
+  destroyed, `0xb6` standing). All 24 unique Rift positions (including two
+  standing fountains) and exact cursor bounds are required.
 - Capabilities remain unchanged: Rift exposes KDA, CS, level, team kills,
   tower kills and objective credits; Mayhem exposes player scores and team
   kills; items and cumulative inhibitor totals remain unavailable.
   `research/inspect_macos_16_24.py` pins the official `16.24.8469498` macOS
   executable (SHA-256 `f08d4c3c9c256ed7dca5bd9c0799d8c488b78cff235ed584943707140977bb8a`).
-  Live-game and replay validation on 16.24 captures remains pending.
+  Live 16.24 Practice Tool (all 24 Rift turrets) and ARAM Mayhem captures
+  (100 keyframes, 66 chunks, exact Match History totals) have been verified;
+  live Rift observer keyframes with destroyed towers remain pending.
 
 ## Patch 16.23 structural profiles
 

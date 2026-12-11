@@ -24,7 +24,12 @@ export function decodeCombatEvent(data) {
   const vector = reader.vector(!(flags & 1) ? reader.varint(combatBodyByte, 0x7000) : 0);
   const schema = schemas[flags >>> 1 & 7] ?? reader.varint(combatSchemaByte, 0xffffffff);
   if (reader.offset !== data.length) throw new RangeError('Trailing bytes in damage event envelope');
-  return decodeCombatBody(owner, schema, kind, vector, combatBodyByte, false);
+  return decodeCombatBody(owner, schema, kind, vector, combatBodyByte, {
+    reverse: false,
+    killSize: 112,
+    shieldReceivedKind: 243,
+    shieldGrantedKind: 244
+  });
 }
 
 const heroStatByte = (value) => byte((rotateLeft(rotateLeft(value, 1) ^ 0x31, 1) ^ 0xfa) + 0xcb);

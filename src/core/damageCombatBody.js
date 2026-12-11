@@ -24,39 +24,47 @@ function decodeBody(vector, decodeByte, reverse = true) {
 // The live team estimate adds heals back to turn a health change into damage,
 // and the healing meter credits them to the healer. Shield events credit
 // granted/received shields without affecting TeamLiveEstimate.
-function decodeSupport(owner, schema, kind, vector, decodeByte, reverse = true) {
+function decodeSupport(owner, schema, kind, vector, decodeByte, {
+  reverse = true,
+  shieldReceivedKind = SHIELD_RECEIVED_KIND,
+  shieldGrantedKind = SHIELD_GRANTED_KIND
+} = {}) {
   if (schema === HEAL_SCHEMA && kind === HEAL_KIND && vector.length === HEAL_EVENT_BYTES) {
     const body = decodeBody(vector, decodeByte, reverse);
     const targetId = body.readUInt32LE(4);
     const amount = body.readFloatLE(24);
     return owner && targetId && Number.isFinite(amount) && amount > 0 ? { support: 'heal', sourceId: owner, targetId, amount } : null;
   }
-  if (schema === SHIELD_SCHEMA && (kind === SHIELD_RECEIVED_KIND || kind === SHIELD_GRANTED_KIND) && vector.length === SHIELD_EVENT_BYTES) {
+  if (schema === SHIELD_SCHEMA && (kind === shieldReceivedKind || kind === shieldGrantedKind) && vector.length === SHIELD_EVENT_BYTES) {
     const body = decodeBody(vector, decodeByte, reverse);
     const sourceId = body.readUInt32LE(8);
     const targetId = body.readUInt32LE(12);
     const amount = body.readFloatLE(16);
+    const normalizedKind = kind === shieldGrantedKind ? SHIELD_GRANTED_KIND : SHIELD_RECEIVED_KIND;
     return sourceId && targetId && Number.isFinite(amount) && amount > 0 && amount < 1_000_000
-      ? { support: 'shield', kind, sourceId, targetId, amount } : null;
+      ? { support: 'shield', kind: normalizedKind, sourceId, targetId, amount } : null;
   }
   return null;
 }
 
-export function decodeCombatBody(owner, schema, kind, vector, decodeByte, reverse = true) {
+export function decodeCombatBody(owner, schema, kind, vector, decodeByte, options = {}) {
+  const { reverse = true, killSize = 108 } = options;
   const personal = schema === DAMAGE_SCHEMA && (kind === 24 || kind === 25);
   const kill = schema === 0xd83b6b03 && kind === 4;
   // Kind 86 can duplicate 87 and can also describe non-champion events.
   const assist = schema === 0x7c689a48 && kind === 87;
-  if (!personal && !kill && !assist) return decodeSupport(owner, schema, kind, vector, decodeByte, reverse);
+  if (!personal && !kill && !assist) return decodeSupport(owner, schema, kind, vector, decodeByte, options);
   const size = vector.length;
-  if (size !== (kill ? 108 : assist ? 36 : DAMAGE_EVENT_BYTES)) throw new RangeError('Unexpected damage event body size');
+  if (size !== (kill ? killSize : assist ? 36 : DAMAGE_EVENT_BYTES)) throw new RangeError('Unexpected damage event body size');
   const body = decodeBody(vector, decodeByte, reverse);
   const peer = body.readUInt32LE(4);
   if (kill || assist) {
     if (!owner || !peer || owner === peer) return null;
     if (kill) {
-      const amount = body.readFloatLE(104);
-      if (body.readUInt32LE(12) !== owner || !Number.isFinite(amount) || amount <= 0) return null;
+      // 16.24 inserted a 4-byte field at offset 12, shifting victim ID (12->16) and final-hit damage (104->108).
+      const shift = killSize - 108;
+      const amount = body.readFloatLE(104 + shift);
+      if (body.readUInt32LE(12 + shift) !== owner || !Number.isFinite(amount) || amount <= 0) return null;
       return { takedown: 'finalHit', sourceId: peer, targetId: owner, amount };
     }
     const schools = { physical: body.readFloatLE(12), magic: body.readFloatLE(16), true: body.readFloatLE(20) };

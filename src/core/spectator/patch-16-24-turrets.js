@@ -12,7 +12,7 @@ const nameBytes = [
 const typeBytes = [
   null,
   (v) => byte(rotateLeft(byte(swapBits(rotateLeft(v, 4)) + 0x46), 4) + 0x24),
-  (v) => swapBits(rotateLeft(swapBits(byte(swapBits(v) + 0xbc)), 2) ^ 0x7f) ^ 0x7f,
+  (v) => swapBits(rotateLeft(swapBits(byte(swapBits(v) + 0xbc)), 2) ^ 0x7f) ^ 255,
   (v) => rotateLeft(rotateLeft(table[byte((table[v ^ 255] ^ 0x48) + 0x67)], 6) ^ 255, 2)
 ];
 const timeByte = (v) => byte(v + 0x9c);
@@ -32,7 +32,8 @@ export function decodeTurret(payload) {
   const name = Buffer.from(reader.vector(length)).map(transform);
   // All three non-empty 16.24 turret name encodings write bytes in reverse.
   name.reverse();
-  const match = /^Turret_T(Order|Chaos)_L([012])_P([0-5])_\d+_0$/.exec(name.toString('latin1'));
+  // Patch 16.24 appends a trailing entity ID (_<id>) to canonical turret names.
+  const match = /^Turret_T(Order|Chaos)_L([012])_P([0-5])_\d+_0(?:_\d+)?$/.exec(name.toString('latin1'));
   if (!match) throw new Error('Unrecognized Rift turret.');
 
   if (!(first & 1)) reader.varint(timeByte, 0xffffffff);
@@ -43,7 +44,7 @@ export function decodeTurret(payload) {
 
   const typeSelector = third & 3;
   const typeByte = typeBytes[typeSelector];
-  if (typeByte) reader.vector(reader.varint(typeByte, 64, typeSelector === 2 ? 0 : 128));
+  if (typeByte) reader.vector(reader.varint(typeByte, 64));
   if (!(first & 4)) reader.varint(destroyedTimeByte, 0xffffffff);
   if ([0, 1, 5, 7].includes((first >>> 6) + (second & 1) * 4)) reader.varint(classByte, 0xffffffff, 0);
   if ([2, 3, 5, 6].includes(second >>> 1 & 7)) reader.varint(extraByte, 0xffffffff);

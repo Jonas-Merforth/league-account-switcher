@@ -130,13 +130,20 @@ function turret24(side, lane, position, destroyed = false) {
   const swap = (v) => ((v >>> 1) & 0x55) | ((v << 1) & 0xaa);
   const encode = new Uint8Array(256);
   for (let v = 0; v < 256; v++) encode[rol(swap((rol((v + 0xeb) & 255, 5) + 0xf7) & 255), 1)] = v;
-  const name = Buffer.from(`Turret_T${side}_L${lane}_P${position}_123_0`);
+  const encodeType2 = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) encodeType2[swap(rol(swap((swap(v) + 0xbc) & 255), 2) ^ 0x7f) ^ 255] = v;
+  const name = Buffer.from(`Turret_T${side}_L${lane}_P${position}_123_0_1073741852`);
   const reversed = Buffer.from(name).reverse();
+  const type = Buffer.from('SR_Inner').reverse();
   // first: bit0=1 (no +0x20), bit1=destroyed, bit2=1 (no +0x40), bits3..5=1 (default +0x24), bits6..7=2 (default +0x44)
   // second: bit0=0 (default +0x44=2), bits1..3=0 (default +0x48), bits4..6=1 (default +0x28)
-  // third: bits0..1=0 (empty +0x30), bits2..3=0 (name sel 0)
+  // third: bits0..1=2 (+0x30 type sel 2), bits2..3=0 (name sel 0)
   const first = 0x8d | (destroyed ? 2 : 0);
-  return Buffer.from([first, 0x10, 0x00, encode[name.length], ...reversed.map(v => encode[v])]);
+  return Buffer.from([
+    first, 0x10, 0x02,
+    encode[name.length], ...reversed.map(v => encode[v]),
+    encodeType2[type.length], ...type.map(v => encodeType2[v])
+  ]);
 }
 
 test('16.24 Rift turret totals count destroyed towers by defending side and reject incomplete or corrupted sets', () => {

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { DamageLive } from './damageLive.js';
 import { DamageRecorder } from './damageRecorder.js';
 import { DamageWire, readDamageSession } from './damageWire.js';
+import { decodeNetId, netIdTable } from './livePacketReader.js';
 import { decodeTeamChunk } from './damageTeam.js';
 import {
   decodeCombatMarker,
@@ -43,6 +44,84 @@ test('selects the 16.24 damage decoder for the verified build and newer same-pat
   assert.equal(events[0].candidateMissileHash, 0x55667788);
   assert.equal(events[0].candidateSlot, 2);
   assert.deepEqual(events[0].schools, { physical: 123.5, magic: 45.25, true: 12 });
+});
+
+test('decodes 16.24 112-byte kill final-hit records with shifted victim and amount offsets', () => {
+  const current = session('16.24.846.9498');
+  const takedowns = [];
+  const wire = new DamageWire({ ...current, onTakedown: (event) => takedowns.push(event) });
+  const rol = (v, n) => ((v << n) | (v >>> (8 - n))) & 255;
+  const swap = (v) => ((v >>> 1) & 0x55) | ((v << 1) & 0xaa);
+  const invert = (fn) => {
+    const out = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) out[fn(i)] = i;
+    return out;
+  };
+  const invOwner = invert(decodeNetId);
+  const invKind = invert((v) => netIdTable[swap(swap((swap(v) + 0x0e) & 255) ^ 0x35)]);
+  const invBody = invert((v) => rol(rol(((rol(v, 6) + 0x94) & 255), 5) ^ 0x1a, 3));
+  const invSchema = invert((v) => ((rol(swap(rol(v, 3)) ^ 255, 5) + 0x6b) & 255));
+  const encVarint = (val, inv) => {
+    const out = [];
+    let n = val >>> 0;
+    do {
+      const low = n & 127;
+      n >>>= 7;
+      out.push(inv[low | (n ? 128 : 0)]);
+    } while (n);
+    return Buffer.from(out);
+  };
+  const encodeKill = (body) => Buffer.concat([
+    Buffer.from([254, 85]),
+    encVarint(0x15, invOwner),
+    Buffer.from([0x20]),
+    encVarint(4, invKind),
+    encVarint(body.length, invBody),
+    Buffer.from(body).map((b) => invBody[b]),
+    encVarint(0xd83b6b03, invSchema)
+  ]);
+
+  const body112 = Buffer.alloc(112);
+  body112.writeUInt32LE(0x40000010, 4);
+  body112.writeFloatLE(400, 8);
+  body112.writeFloatLE(0, 12);
+  body112.writeUInt32LE(0x40000015, 16);
+  body112.writeFloatLE(58.25, 108);
+  wire.dispatch(encodeKill(body112), 'in', 'kill-112', 2000, 0);
+  assert.equal(takedowns.length, 1);
+  assert.equal(takedowns[0].takedown, 'finalHit');
+  assert.equal(takedowns[0].sourceId, 0x40000010);
+  assert.equal(takedowns[0].targetId, 0x40000015);
+  assert.equal(takedowns[0].amount, 58.25);
+
+  // Old 108-byte kill layout must still fail closed on 16.24.
+  assert.throws(() => wire.dispatch(encodeKill(Buffer.alloc(108)), 'in', 'kill-108', 2001, 0), /body size/);
+
+  // 16.24 shield grant events shifted from kind 241/242 to 243 (received) / 244 (granted).
+  const supports = [];
+  const shieldWire = new DamageWire({ ...current, onSupport: (event) => supports.push(event) });
+  const encodeShield = (kind, ownerId, sourceId, targetId, amount) => {
+    const body = Buffer.alloc(20);
+    body.writeUInt32LE(sourceId, 8);
+    body.writeUInt32LE(targetId, 12);
+    body.writeFloatLE(amount, 16);
+    return Buffer.concat([
+      Buffer.from([254, 85]),
+      encVarint(ownerId & 0xffffff, invOwner),
+      Buffer.from([0x20]),
+      encVarint(kind, invKind),
+      encVarint(body.length, invBody),
+      Buffer.from(body).map((b) => invBody[b]),
+      encVarint(0x8f7f3f4e, invSchema)
+    ]);
+  };
+  shieldWire.dispatch(encodeShield(243, 0x40000015, 0x40000010, 0x40000015, 175.5), 'in', 'sh-rx', 3000, 0);
+  shieldWire.dispatch(encodeShield(244, 0x40000010, 0x40000010, 0x40000015, 175.5), 'in', 'sh-tx', 3001, 0);
+  shieldWire.dispatch(encodeShield(241, 0x40000015, 0x40000010, 0x40000015, 175.5), 'in', 'sh-old', 3002, 0);
+  assert.deepEqual(supports, [
+    { support: 'shield', kind: 241, sourceId: 0x40000010, targetId: 0x40000015, amount: 175.5, time: 3000 },
+    { support: 'shield', kind: 242, sourceId: 0x40000010, targetId: 0x40000015, amount: 175.5, time: 3001 }
+  ]);
 });
 
 test('reads the 16.24 spectator clock and the damage row after it', () => {

@@ -95,9 +95,17 @@ were recovered and verified through 103 Unicorn-vs-Node differential cases.
 Three layout traps were caught by checking consumer functions instead of
 assuming 16.23 struct offsets or write directions carried over:
 
-- **Combat body direction flipped:** Packet `1104` writes its decoded combat
-  body vector **forwards** (16.22 and 16.23 wrote backwards). `damageCombatBody.js`
-  now accepts a `reverse` flag (default `true` for 16.22/16.23, `false` for 16.24).
+- **Combat body direction flipped, `KILL` schema grew (`108 → 112` bytes), and `SHIELD` kinds shifted (`241/242 → 243/244`):**
+  Packet `1104` writes its decoded combat body vector **forwards** (16.22 and 16.23 wrote backwards). Live 16.24 captures
+  revealed two semantic changes inside the combat-body layer:
+  1. `KILL` (`0xd83b6b03`, kind 4) grew from 108 to **112 bytes** (`0x6c → 0x70` confirmed in schema registration
+     `0x100420250`), inserting a 4-byte field at offset 12 and shifting victim ID (`12 → 16`) and final-hit damage
+     (`104 → 108`).
+  2. `SHIELD` (`0x8f7f3f4e`, 20 bytes) shifted its event kind enum by +2: `243` is target-owned (`owner === targetId`,
+     39/39 ally shields in a live 16.24 ARAM Mayhem capture) and `244` is granter-owned (`owner === sourceId`, 39/39).
+  The other schemas (`DAMAGE` 96 kind 24/25, `HEAL` 52 kind 75, `ASSIST` 36 kind 87) stayed unchanged.
+  `damageCombatBody.js` now accepts `{ reverse, killSize, shieldReceivedKind, shieldGrantedKind }` and normalizes
+  emitted shield events to canonical `241`/`242` for `healingTracker.js`.
 - **Batch lengths and body both unfold outside-in:** Packet `599` flipped its
   flag polarity (`!(flags & 1)`, `!(flags & 2)`), switched length varints to
   continuation bit 128, and writes both lengths and body outside-in.
@@ -107,10 +115,19 @@ assuming 16.23 struct offsets or write directions carried over:
   varint (assuming `+0x1c` was still true damage would have silently misread
   recap schools).
 
-No 16.24 live game or `.rofl` replay existed locally yet, so live/replay
-comparisons (`verifyLivePatch.mjs`, `teamChunks16_22.mjs`,
-`teamTakedowns16_22.mjs`, `auditDamageEstimates.mjs`, and same-clock friend
-scoreboard checks) remain explicitly tracked as pending in the
+- **Rift turret names gained a trailing `_<entityId>` suffix:** Live 16.24
+  captures (24/24 Summoner's Rift turrets in Practice Tool and 30/30 Howling
+  Abyss turrets across three ARAM Mayhem games) showed canonical turret names
+  now end in `_0_<entityId>` (e.g. `Turret_TOrder_L0_P2_3812066093_0_1073741852`),
+  which failed the previous `_0$` regex in `patch-16-24-turrets.js` and caused
+  `league-16.24-scoreboard-v1` to reject Ranked Solo keyframes. Checking
+  `0x1010447a0` against those same real packets also corrected `typeBytes[2]`'s
+  final XOR (`^ 0x7f` with `cont=0` → `^ 255` with standard `cont=128`) so
+  `SR_Outer`/`SR_Inner`/`SR_Inhibitor`/`SR_Nexus` decode verbatim.
+
+Live 16.24 Practice Tool and ARAM Mayhem validation is complete (exact Match
+History totals, 100 keyframes, 66 chunks, 24/24 Rift turrets); live Summoner's
+Rift observer keyframes with destroyed towers remain tracked in the
 [16.24 upgrade entry](spectator-patch-upgrade.md#1623-to-1624---2026-12-11).
 
 ### 16.23 combined damage and scoreboard verification - 2026-11-18
