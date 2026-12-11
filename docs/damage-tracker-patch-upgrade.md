@@ -5,8 +5,9 @@ for shared framing, hero readers and the scoreboard comparison.
 
 Use this guide when the Damage tab reports an unsupported build or a League
 patch changes damage, target classification, source labels, or Death Recap.
-The tracker supports **16.22.8348910**, **16.23.8396405** and its hotfixes
-**16.23.8399929**, **16.23.8406595** and **16.23.8418428** (League patch 26.23). See the
+The tracker supports **16.22.8348910**, **16.23.8396405** (with hotfixes
+**16.23.8399929**, **16.23.8406595**, and **16.23.8418428**), and
+**16.24.8469498** (League patch 26.24). See the
 [research log](damage-tracker-research.md) for the original experiments and
 known gaps. Keep the shipped build map in
 [`liveProtocol.js`](../src/core/liveProtocol.js) exact until the new build passes
@@ -141,12 +142,12 @@ using the decoder selected from the game log.
 
 The Team damage card bridges the spectator delay with an estimate from two
 more packets. A build without them still shows the delayed exact totals,
-so port these last. IDs are 16.22 and 16.23.
+so port these last. IDs are 16.22, 16.23 and 16.24.
 
 | Packet | IDs | How to find it on a new build |
 | --- | --- | --- |
-| Combat marker | 979, 503 | A six-byte packet owned only by the ten champions, several thousand per game. Owner, one selector byte, four time bytes. |
-| Unit replication | 952, 309 | An unowned packet about ten times a second, 20 bytes to a few kilobytes. Its vector parses as records of a bank mask, a unit ID and per bank a field mask and length-prefixed payload. |
+| Combat marker | 979, 503, 220 | A six-byte packet owned only by the ten champions, several thousand per game. Owner, one selector byte, four time bytes. |
+| Unit replication | 952, 309, 693 | An unowned packet about ten times a second, 20 bytes to a few kilobytes. Its vector parses as records of a bank mask, a unit ID and per bank a field mask and length-prefixed payload. |
 
 The estimate also reads three records from the combat-event envelope,
 through `damageCombatBody.js`: heals (schema `0x7c044fe1`, kind 75, 52

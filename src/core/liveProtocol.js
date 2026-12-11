@@ -1,7 +1,9 @@
-import { countRiftTurrets } from './spectator/patch-16-23-turrets.js';
+import { countRiftTurrets as countRiftTurrets16_23 } from './spectator/patch-16-23-turrets.js';
+import { countRiftTurrets as countRiftTurrets16_24 } from './spectator/patch-16-24-turrets.js';
 import { PATCH_16_14_CHAMPION_IDS } from './spectator/patch-16-14-codecs.js';
 import * as fields16_22 from './damagePacketFields16_22.js';
 import * as fields16_23 from './damagePacketFields16_23.js';
+import * as fields16_24 from './damagePacketFields16_24.js';
 
 export const protocol16_22 = Object.freeze({
   build: '16.22.834.8910',
@@ -39,7 +41,7 @@ export const protocol16_23 = Object.freeze({
   scoreboard: {
     champions: PATCH_16_14_CHAMPION_IDS,
     turret: 921,
-    countTurrets: countRiftTurrets,
+    countTurrets: countRiftTurrets16_23,
     modes: [
       { mayhem: false, queues: [400, 420, 440], observerDelaySeconds: 180 },
       { mayhem: true, queues: [2400], observerDelaySeconds: 60 }
@@ -47,7 +49,33 @@ export const protocol16_23 = Object.freeze({
   }
 });
 
-export const liveProtocols = Object.freeze([protocol16_22, protocol16_23]);
+export const protocol16_24 = Object.freeze({
+  build: '16.24.846.9498',
+  hotfixBuilds: Object.freeze([]),
+  fields: fields16_24,
+  combat: 1104,
+  batch: 599,
+  ownerAction: 785,
+  heroSpawn: 110,
+  recap: 997,
+  recapOwner: 314,
+  heroStats: 539,
+  display: 1268,
+  marker: 220,
+  replication: 693,
+  secondaryTimestamp: true,
+  scoreboard: {
+    champions: PATCH_16_14_CHAMPION_IDS,
+    turret: 52,
+    countTurrets: countRiftTurrets16_24,
+    modes: [
+      { mayhem: false, queues: [400, 420, 440], observerDelaySeconds: 180 },
+      { mayhem: true, queues: [2400], observerDelaySeconds: 60 }
+    ]
+  }
+});
+
+export const liveProtocols = Object.freeze([protocol16_22, protocol16_23, protocol16_24]);
 
 // Game logs and ROFL headers use four components. Research reports can use
 // the same build with the final two components joined. A hotfix build is

@@ -39,12 +39,12 @@ export function damagePacketOwner(data) {
   return readOwner(new PacketReader(data));
 }
 
-export function readDisplayVarint(reader, transform, id) {
+export function readDisplayVarint(reader, transform, id, continuation = 128) {
   let value = 0;
   for (let shift = 0; ; shift += 7) {
     const digit = transform(reader.next());
     // JS masks the shift count to five bits, like the client's shl.
     value = (value | (digit & 127) << shift) >>> 0;
-    if (!(digit & 128)) return id && (value & 0xffffff) ? (value ^ 0x40000000) >>> 0 : value;
+    if ((digit & 128) !== continuation) return id && (value & 0xffffff) ? (value ^ 0x40000000) >>> 0 : value;
   }
 }

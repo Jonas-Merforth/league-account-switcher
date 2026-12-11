@@ -81,6 +81,38 @@ because the observer transport has its own unrelated version.
 
 ## Successful findings
 
+### 16.24 combined damage and scoreboard binary verification - 2026-12-11
+
+The official matching macOS executable for `16.24.846.9498` (manifest
+`541E8E17739C1111`, SHA-256
+`f08d4c3c9c256ed7dca5bd9c0799d8c488b78cff235ed584943707140977bb8a`) was
+fetched via Riot's release API and analyzed offline in Unicorn without
+touching any running League process. All 11 live packet roles (`combat 1104`,
+`batch 599`, `ownerAction 785`, `heroSpawn 110`, `recap 997`, `recapOwner 314`,
+`heroStats 539`, `display 1268`, `marker 220`, `replication 693`, `turret 52`)
+were recovered and verified through 103 Unicorn-vs-Node differential cases.
+
+Three layout traps were caught by checking consumer functions instead of
+assuming 16.23 struct offsets or write directions carried over:
+
+- **Combat body direction flipped:** Packet `1104` writes its decoded combat
+  body vector **forwards** (16.22 and 16.23 wrote backwards). `damageCombatBody.js`
+  now accepts a `reverse` flag (default `true` for 16.22/16.23, `false` for 16.24).
+- **Batch lengths and body both unfold outside-in:** Packet `599` flipped its
+  flag polarity (`!(flags & 1)`, `!(flags & 2)`), switched length varints to
+  continuation bit 128, and writes both lengths and body outside-in.
+- **Death Recap detail fields reordered:** Reading the detail consumer
+  (`0x100beb3b0`) proved `physical` is `+0x14` (BE float), `magic` is `+0x10`
+  (LE float), and `true` is `+0x08` (BE float), whereas `+0x1c` is an integer
+  varint (assuming `+0x1c` was still true damage would have silently misread
+  recap schools).
+
+No 16.24 live game or `.rofl` replay existed locally yet, so live/replay
+comparisons (`verifyLivePatch.mjs`, `teamChunks16_22.mjs`,
+`teamTakedowns16_22.mjs`, `auditDamageEstimates.mjs`, and same-clock friend
+scoreboard checks) remain explicitly tracked as pending in the
+[16.24 upgrade entry](spectator-patch-upgrade.md#1623-to-1624---2026-12-11).
+
 ### 16.23 combined damage and scoreboard verification - 2026-11-18
 
 All 15 keyframes in a complete Mayhem replay included the ten hero spawns

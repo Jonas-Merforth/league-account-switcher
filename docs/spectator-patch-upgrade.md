@@ -4,15 +4,15 @@ Use this document when a new League patch drops and the account switcher's
 friend score hover reports `unsupported`, or whenever a spectator field,
 profile, supported mode, observer request, or research tool changes.
 
-The current combined build is **16.23.839.6405 (League 26.23)** along with
-its verified layout-identical hotfixes (**16.23.839.9929**, **16.23.840.6595**,
-and **16.23.841.8428**). Newer revisions within the same `major.minor` patch
-reuse that patch's decoder with runtime fail-closed checks (every spectator
-keyframe is strictly validated, and Damage Preview stops with an unsupported
-error if any role packet grammar or keyframe fails). Major/minor patch jumps
-(such as `16.24`) remain rejected upfront until verified. This is
-the starting point for the two-week upgrade of both live features. The
-scoreboard supports Ranked Solo, Flex, Normal Draft and ARAM Mayhem.
+The current combined build is **16.24.846.9498 (League 26.24)**, alongside the
+historical **16.23.839.6405** build and its verified layout-identical hotfixes
+(**16.23.839.9929**, **16.23.840.6595**, and **16.23.841.8428**). Newer revisions
+within the same `major.minor` patch reuse that patch's decoder with runtime
+fail-closed checks (every spectator keyframe is strictly validated, and Damage
+Preview stops with an unsupported error if any role packet grammar or keyframe
+fails). Major/minor patch jumps (such as `16.25`) remain rejected upfront until
+verified. This is the starting point for the two-week upgrade of both live
+features. The scoreboard supports Ranked Solo, Flex, Normal Draft and ARAM Mayhem.
 The [damage guide](damage-tracker-patch-upgrade.md) covers the playing-client
 capture, damage events, recaps and replay reconciliation.
 
@@ -60,7 +60,7 @@ Their temporary capture is removed after the match.
    Give the native helper the SHA-pinned binary from the same build.
 
    ```powershell
-   node research/verifyLivePatch.mjs <python> research/inspect_macos_16_23.py <mac-binary> <capture-root>
+   node research/verifyLivePatch.mjs <python> research/inspect_macos_16_24.py <mac-binary> <capture-root>
    node research/teamChunks16_22.mjs <replay.rofl>
    node research/teamTakedowns16_22.mjs <recording-directory>
    npm test
@@ -104,10 +104,10 @@ The production path must continue to:
 4. `src/core/liveProtocol.js` registers exact builds, packet IDs, framing and
    scoreboard capabilities. `live-scoreboard-profile.js` joins spawns to
    stats and `scoreboard.js` assembles participants and teams.
-5. `src/core/damagePacketFields16_23.js` owns the current shared hero
-   readers. `src/core/spectator/patch-16-23-turrets.js` owns the Rift tower
-   grammar. The 16.14 through 16.20 scoreboard profiles remain regression references.
-6. `research/inspect_macos_16_23.py` supplies the offline reference for
+5. `src/core/damagePacketFields16_24.js` owns the current shared hero
+   readers. `src/core/spectator/patch-16-24-turrets.js` owns the Rift tower
+   grammar. The 16.14 through 16.23 scoreboard profiles remain regression references.
+6. `research/inspect_macos_16_24.py` supplies the offline reference for
    `research/verifyLivePatch.mjs`. The app imports neither helper.
 
 ## Establish the new patch and evidence set
@@ -798,6 +798,53 @@ emulator. Only the build parameters and scoreboard object projections changed.
   Mayhem exposes team kills and player scores. Rift additionally exposes
   tower and objective totals. Rare objective credits still need independent
   nonzero gameplay examples.
+
+### 16.23 to 16.24 - 2026-12-11
+
+This was adaptation path C: the installed Windows game moved to `16.24.846.9498`
+(`Releases/16.24`, League 26.24). The shared NetID owner table (`netIdTable`),
+1,260-byte hero stat vector layout and offsets (`GOLD_SPENT`..damage fields),
+5 combat-body schemas, transport CRC/Zstd framing, and 173-champion base WAD
+catalog all stayed unchanged, while all 11 live packet IDs, field mutations,
+and several wire orders rotated.
+
+| Role | 16.23 | 16.24 | Evidence used by the decoder |
+| --- | ---: | ---: | --- |
+| Hero statistics | 313 | 539 | Table-free wire byte mutation; 1,263-byte payload still writes a reversed 1,260-byte vector to native `+0x10` with unchanged score, gold and damage offsets. |
+| Hero spawn / roster | 88 | 110 | Model moved to native `+0x10` (sel 0 reverse, sel 1 outside-in, sel 3 forward); entity ID moved to `+0x40` (shared NetID helper `0x101083470`); observer form still omits owner. |
+| Rift turrets | 921 | 52 | Canonical name moved to native `+0x10` (all three non-empty encodings write reverse); destroyed state at `+0x29` (`first & 2`: `0x45` destroyed, `0xb6` standing). |
+| Combat event | 172 | 1104 | Envelope selectors rotated and body vector now writes **forwards** (`decodeCombatBody(..., false)`). All five body schemas (`DAMAGE`, `HEAL`, `SHIELD`, `KILL`, `ASSIST`) are unchanged. |
+| Nested batch | 314 | 599 | Presence bits flipped (`!(flags & 1)`, `!(flags & 2)`), length varints switched to continuation bit 128, and **both** lengths and body now unfold outside-in. |
+| Outgoing owner action | 693 | 785 | Outgoing client-to-server packet (`0x311`) verified from the matching stack constructor (`0x100110fb0`, vtable `0x102401708`). |
+| Death Recap / owner | 502 / 408 | 997 / 314 | Outgoing entry at `+0x10` (`second & 0x20`), fight duration at `+0x40` (LE float). Detail fields reordered: `true` at `+0x08` (BE), `magic` at `+0x10` (LE), `physical` at `+0x14` (BE); `+0x1c` is a varint integer, not a damage float. |
+| Spectator damage display | 530 | 1268 | Source ID at `+0x14`, school at `+0x18`, target ID at `+0x1c`, amount at `+0x2c` (BE float). Consumer `0x1000ef730` confirms all four semantic offsets and byte transforms. |
+| Combat marker | 503 | 220 | Selector `2` decodes to plain `0` (champion hit) and `6` to plain `1` (unit); time is a BE float. |
+| Unit replication | 309 | 693 | Counter varint moved before tick time (LE float + defaults `{-1, 1, 2, 0}`); vector still unfolds outside-in. |
+| Inventory | Unavailable | Unavailable | Item and slot semantics remain unverified; cumulative inhibitor totals also remain unavailable. |
+
+The matching official macOS executable came from manifest `541E8E17739C1111`
+(`16.24.8469498+branch.releases-16-24.code.public`), SHA-256
+`f08d4c3c9c256ed7dca5bd9c0799d8c488b78cff235ed584943707140977bb8a`.
+The x86-64 factory is at `0x100f9b160`, parameter table at `0x10211fcd0`,
+allocators at `(0x10143f8d0, 0x101440840, 0x101463be0)`, spawn enum registry at
+`0x1024b28a0`, and shims at `bzero=0x10201b31e`, `guard_acquire=0x10201b348`,
+`guard_release=0x10201b34e`. `research/inspect_macos_16_24.py` pins this SHA-256
+and runs against synthetic keyframes.
+
+- Offline binary verification ran 103 differential test cases across all nine
+  incoming 16.24 packet decoders (`damagePacketFields16_24.js` and
+  `patch-16-24-turrets.js`) directly against the pinned 16.24.8469498 macOS
+  deserializers in Unicorn, covering every selector value (0–7), flag bit,
+  default constant, continuation bit, string order, and float endianness with
+  zero mismatches.
+- Pending live validation: no 16.24 live game recording, observer capture, or
+  `.rofl` replay was available on disk at upgrade time. Live/replay checks
+  (`verifyLivePatch.mjs`, `teamChunks16_22.mjs`, `teamTakedowns16_22.mjs`,
+  `auditDamageEstimates.mjs`, `secondaryTimestamp` confirmation on real 16.24
+  keyframes, replication bank 2/3/5 checks, observer transport version check,
+  and same-clock visible scoreboard / Match History comparisons across Solo,
+  Flex, Draft, and ARAM Mayhem) remain pending until the first 16.24 games are
+  recorded.
 
 ## Required exact comparisons
 

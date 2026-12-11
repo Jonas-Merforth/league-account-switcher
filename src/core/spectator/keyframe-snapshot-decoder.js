@@ -238,7 +238,7 @@ export class KeyframeSnapshotDecoder {
   constructor({ profiles } = {}) {
     this.profiles = profiles === undefined
       ? [
-          ...liveProtocols.filter((protocol) => protocol.scoreboard).flatMap(liveScoreboardProfiles),
+          ...liveProtocols.filter((protocol) => protocol.scoreboard).reverse().flatMap(liveScoreboardProfiles),
           PATCH_16_20_PROFILE,
           PATCH_16_20_MAYHEM_PROFILE,
           PATCH_16_19_PROFILE,

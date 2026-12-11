@@ -4,9 +4,10 @@ Short, easy-readable notes for each release, with a quick overview followed by d
 
 ## Unreleased
 
-**Overview:** Introduces the new Live Stats tab (with personal damage breakdowns, damage taken, live Team damage, Takedowns, Healing & shields with anti-heal and Serpent's Fang insights, live Penetration value, live lane-by-lane Gold tracking, collapsible cards, Always-on tracking, and saved match history), friend match score previews, Auto Lock-In, parallel friend fetching, automatic League hotfix support, and a rewritten Help guide.
+**Overview:** Introduces the new Live Stats tab (with personal damage breakdowns, damage taken, live Team damage, Takedowns, Healing & shields with anti-heal and Serpent's Fang insights, live Penetration value, live lane-by-lane Gold tracking, collapsible cards, Always-on tracking, and saved match history), friend match score previews updated for League patch 26.24, Auto Lock-In, parallel friend fetching, automatic League hotfix support, and a rewritten Help guide.
 
 **Detailed Patch Notes:**
+- Updated Live Stats and friend score previews for League patch 26.24.
 - Live Stats cards can now be collapsed down to their top summary (headline totals, type bars, team gold bar, and anti-heal / Serpent’s Fang / penetration advice banners), with Collapse all and Expand all buttons at the top and remembered per-card state.
 - Added live Shields tracking and Serpent’s Fang advice to the Healing card (now Healing & shields): switch between Healing and Shields to see how much damage each champion’s shields blocked, with mode-aware thresholds for Summoner’s Rift vs ARAM / ARAM Mayhem so team-wide or heavy solo shielding triggers Serpent’s Fang recommendations without false alarms.
 - New Penetration card in Live Stats: tracks every enemy’s live Armor and Magic Resist, adapts to your own main damage type (physical, magic, or hybrid), and compares % Pen against Lethality / Flat Magic Pen with per-enemy damage gain and estimated extra damage so far. Once you buy % Pen, the card flips to show how much bonus damage your current penetration is giving you (splitting % Pen vs Lethality / Flat Magic Pen per enemy when you stack both), and highlights combos like Mortal Reminder when anti-heal is also recommended.

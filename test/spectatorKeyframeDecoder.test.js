@@ -45,6 +45,8 @@ test('registers the current and historical production profiles separately', () =
   assert.deepEqual(
     decoder.profiles.map((profile) => profile.id),
     [
+      'league-16.24-scoreboard-v1',
+      'league-16.24-mayhem-scoreboard-v1',
       'league-16.23-scoreboard-v1',
       'league-16.23-mayhem-scoreboard-v1',
       'league-16.20-scoreboard-v1',

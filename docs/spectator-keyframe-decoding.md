@@ -29,6 +29,38 @@ name source. The Live Client roster can supply names by player identity. A
 saved final scoreboard can also recover one missing name per team when its
 other names match a complete roster of distinct champion picks.
 
+## Patch 16.24 structural profiles
+
+The registry supplies `league-16.24-scoreboard-v1` for queues 400/420/440
+and `league-16.24-mayhem-scoreboard-v1` for 2400 (KIWI). An exact version
+must match build `16.24.846.9498`; newer revisions on `16.24` reuse the
+profile with strict runtime validation, and a `system.yaml` patch hint (`16.24`)
+selects this single registered build while still enforcing its full packet
+grammar.
+
+- Replay block framing retains the `secondaryTimestamp` four-byte secondary
+  clock when either low marker bit is set; the first timestamp still drives
+  scoreboard time.
+- Packet **539** decodes to a 1,260-byte stat vector using a table-free byte
+  mutation (`((rol(rol(v, 1) ^ 0x31, 1) ^ 0xfa) + 0xcb) & 0xff`), written in
+  reverse to native `+0x10` with unchanged team/XP/CS/KDA/gold/damage/objective
+  offsets.
+- Packet **110** carries the spawned hero's canonical model at native `+0x10`
+  (sel 0 reverse, sel 1 outside-in, sel 3 forward) and entity ID at `+0x40`.
+  Observer blocks omit the leading owner field and join spawns to packet-539
+  stat vectors by entity ID.
+- Packet **52** carries the canonical turret name at native `+0x10` (all three
+  non-empty encodings write in reverse) and destroyed state at `+0x29`
+  (`first & 2`: `0x45` destroyed, `0xb6` standing). All 24 unique Rift
+  positions (including two standing fountains) and exact cursor bounds are
+  required.
+- Capabilities remain unchanged: Rift exposes KDA, CS, level, team kills,
+  tower kills and objective credits; Mayhem exposes player scores and team
+  kills; items and cumulative inhibitor totals remain unavailable.
+  `research/inspect_macos_16_24.py` pins the official `16.24.8469498` macOS
+  executable (SHA-256 `f08d4c3c9c256ed7dca5bd9c0799d8c488b78cff235ed584943707140977bb8a`).
+  Live-game and replay validation on 16.24 captures remains pending.
+
 ## Patch 16.23 structural profiles
 
 The registry supplies `league-16.23-scoreboard-v1` for queues 400/420/440
