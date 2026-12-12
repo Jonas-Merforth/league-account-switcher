@@ -134,6 +134,7 @@ const optimizerServer = new OptimizerServer({
   builds: new BuildDataService({ cache: optimizerCache, log }),
   staticData: new StaticData({ cache: optimizerCache }),
   readGame: readLiveGame,
+  readTracked: () => (settings.liveClientFeatures ? damageRecorder.optimizerSnapshot() : null),
   log
 });
 const friendRankService = new FriendRankService({ lcu, log });

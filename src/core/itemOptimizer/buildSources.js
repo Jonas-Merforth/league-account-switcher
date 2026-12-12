@@ -53,6 +53,44 @@ export function lolalyticsUrl({ alias, lane, mode, tier, patch }) {
   return `https://a1.lolalytics.com/mega/?${params}`;
 }
 
+// Builds against one lane opponent. Only the site's own page data has them.
+export function lolalyticsMatchupUrl({ alias, vsAlias, lane, vsLane, tier }) {
+  const params = new URLSearchParams({ lane, vslane: vsLane, tier: tier || DEFAULT_TIER });
+  return `https://lolalytics.com/lol/${lolalyticsSlug(alias)}/vs/${lolalyticsSlug(vsAlias)}/build/q-data.json?${params}`;
+}
+
+// The page data is a flat list of values in which every object field and
+// array element is the base-36 index of another entry. Returns the entry
+// that holds the build tables, with its references followed.
+export function decodePageData(json) {
+  const entries = json?._objs;
+  if (!Array.isArray(entries) || entries.length > 200_000) return null;
+  const index = entries.findIndex((entry) => entry && typeof entry === 'object' && !Array.isArray(entry) &&
+    'header' in entry && 'item1' in entry);
+  if (index < 0) return null;
+  const seen = new Map();
+  const follow = (reference, depth) => {
+    if (typeof reference !== 'string' || !/^[0-9a-z]{1,6}$/.test(reference) || depth > 12) return undefined;
+    const at = Number.parseInt(reference, 36);
+    if (seen.has(at)) return seen.get(at);
+    const entry = entries[at];
+    if (entry === null || typeof entry !== 'object') return entry;
+    const value = Array.isArray(entry) ? [] : {};
+    seen.set(at, value);
+    if (Array.isArray(entry)) for (const element of entry) value.push(follow(element, depth + 1));
+    else for (const [key, element] of Object.entries(entry)) value[key] = follow(element, depth + 1);
+    return value;
+  };
+  return follow(index.toString(36), 0);
+}
+
+export function parseLolalyticsMatchup(json, { championId, vsChampionId, lane, tier }) {
+  const data = decodePageData(json);
+  if (!data) throw new Error('Lolalytics sent no matchup data.');
+  if (Number(data.header?.vs) !== vsChampionId) throw new Error('Lolalytics answered for a different opponent.');
+  return { ...parseLolalytics(data, { championId, lane, mode: 'ranked', tier }), vsChampionId };
+}
+
 export function uggUrl({ championId, mode, patch, version = '1.5.0' }) {
   const queue = mode === 'aram' ? 'normal_aram' : 'ranked_solo_5x5';
   const api = version.split('.').slice(0, 2).join('.');

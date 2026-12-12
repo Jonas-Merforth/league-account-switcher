@@ -1,6 +1,7 @@
 import { fetchJson as defaultFetchJson } from './httpJson.js';
 import {
-  effectiveRequest, LANES, lolalyticsUrl, MODES, parseLolalytics, parseUgg, TIERS, uggUrl
+  effectiveRequest, LANES, lolalyticsMatchupUrl, lolalyticsUrl, MODES, parseLolalytics, parseLolalyticsMatchup, parseUgg,
+  TIERS, uggUrl
 } from './buildSources.js';
 
 export const BUILD_FRESH_MS = 6 * 60 * 60 * 1000;
@@ -71,6 +72,37 @@ export class BuildDataService {
       return { ...saved, stale: true, notice: 'The stat sites could not be reached. Showing the last saved numbers.' };
     }
     throw new Error('Build data is unavailable right now. Lolalytics and U.GG could not be reached.');
+  }
+
+  // Builds against one lane opponent, or null. They are an extra: a missing
+  // or unreadable answer is remembered for a while and never an error.
+  async matchup({ championId, alias, vsChampionId, vsAlias, lane, vsLane, tier }) {
+    const request = normalizeBuildRequest({ championId, alias, lane, mode: 'ranked', tier });
+    const opponent = normalizeBuildRequest({ championId: vsChampionId, alias: vsAlias, lane: vsLane, mode: 'ranked', tier });
+    if (!request.lane || !opponent.lane) return null;
+    const name = `matchup-${request.championId}-${opponent.championId}-${request.lane}-${opponent.lane}-${request.tier}`;
+    const saved = this.memory.get(name) || this.cache.read(name);
+    if (saved?.fetchedAt && this.now() - saved.fetchedAt < BUILD_FRESH_MS) {
+      this.memory.set(name, saved);
+      return saved.missing ? null : saved;
+    }
+    if (!this.pending.has(name)) {
+      this.pending.set(name, (async () => {
+        let build;
+        try {
+          const json = await this.fetchJson(lolalyticsMatchupUrl({ alias: request.alias, vsAlias: opponent.alias,
+            lane: request.lane, vsLane: opponent.lane, tier: request.tier }));
+          build = { ...parseLolalyticsMatchup(json, { ...request, vsChampionId: opponent.championId }), fetchedAt: this.now() };
+          this.cache.write(name, build);
+        } catch (error) {
+          this.log(`Item optimizer: matchup build data failed (${error.message}).`, 'warn');
+          build = { missing: true, fetchedAt: this.now() };
+        }
+        this.memory.set(name, build);
+        return build.missing ? null : build;
+      })().finally(() => this.pending.delete(name)));
+    }
+    return this.pending.get(name);
   }
 
   async fromLolalytics(request) {

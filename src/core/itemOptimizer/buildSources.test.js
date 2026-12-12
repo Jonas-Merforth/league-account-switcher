@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  laneFromPosition, lolalyticsSlug, lolalyticsUrl, parseLolalytics, parseUgg, selectCandidates, uggUrl
+  decodePageData, laneFromPosition, lolalyticsMatchupUrl, lolalyticsSlug, lolalyticsUrl, parseLolalytics, parseLolalyticsMatchup,
+  parseUgg, selectCandidates, uggUrl
 } from './buildSources.js';
 
 const lolalytics = (overrides = {}) => ({
@@ -132,4 +133,35 @@ test('game positions map to site lanes', () => {
   assert.equal(laneFromPosition('UTILITY'), 'support');
   assert.equal(laneFromPosition('middle'), 'middle');
   assert.equal(laneFromPosition(''), null);
+});
+
+// The site's page data: every value is an entry, every reference its index in base 36.
+function pageData(value) {
+  const entries = ['filler'];
+  const add = (item) => {
+    const at = entries.length;
+    entries.push(null);
+    if (Array.isArray(item)) entries[at] = item.map(add);
+    else if (item && typeof item === 'object') entries[at] = Object.fromEntries(Object.entries(item).map(([key, inner]) => [key, add(inner)]));
+    else entries[at] = item;
+    return at.toString(36);
+  };
+  add(value);
+  return { _entry: '0', _objs: entries };
+}
+
+test('matchup builds are read from the site page data', () => {
+  assert.equal(lolalyticsMatchupUrl({ alias: 'MonkeyKing', vsAlias: 'Ahri', lane: 'jungle', vsLane: 'middle', tier: 'emerald_plus' }),
+    'https://lolalytics.com/lol/wukong/vs/ahri/build/q-data.json?lane=jungle&vslane=middle&tier=emerald_plus');
+  const json = pageData(lolalytics({ header: { patch: '16.24', cid: 103, vs: 157, lane: 'middle', queue: 420, wr: 51.4, n: 2604 }, n: 2604 }));
+  assert.equal(decodePageData(json).item1[0][0], 3118);
+  const build = parseLolalyticsMatchup(json, { championId: 103, vsChampionId: 157, lane: 'middle', tier: 'emerald_plus' });
+  assert.equal(build.vsChampionId, 157);
+  assert.equal(build.games, 2604);
+  assert.equal(build.items.find((item) => item.id === 3157).winRate, 56.52);
+  assert.throws(() => parseLolalyticsMatchup(json, { championId: 103, vsChampionId: 238, lane: 'middle', tier: 'emerald_plus' }), /different opponent/);
+  assert.throws(() => parseLolalyticsMatchup({ _objs: ['nothing'] }, { championId: 103, vsChampionId: 157, lane: 'middle' }), /no matchup data/);
+  assert.equal(decodePageData({}), null);
+  // A reference that points at itself does not loop.
+  assert.deepEqual(decodePageData({ _objs: [{ header: '0', item1: '1' }, ['1']] }).item1.length, 1);
 });

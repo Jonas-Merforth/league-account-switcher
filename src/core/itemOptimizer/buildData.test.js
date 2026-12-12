@@ -144,3 +144,25 @@ test('requests are checked before anything is fetched', () => {
   assert.throws(() => normalizeBuildRequest({ ...request, tier: 'wood' }), /Unknown rank/);
   assert.throws(() => normalizeBuildRequest({ ...request, mode: 'urf' }), /Unknown game mode/);
 });
+
+test('matchup builds are an extra: cached when found, quietly missing when not', async (t) => {
+  const page = { _objs: [{ header: '1', n: '5', item1: '6', boots: '9', startSet: '9' },
+    { patch: '2', cid: '3', vs: '4', lane: 'a', queue: 'b', wr: 'c' }, '16.24', 103, 157, 2000,
+    ['7'], ['8', 'c', 'c', '5', 'c'], 3118, [], 'middle', 420, 52] };
+  const { service, calls, clock, cleanup } = setup([['/vs/yasuo/', page], ['/vs/zed/', new Error('HTTP 404')]]);
+  t.after(cleanup);
+  const versus = { ...request, vsChampionId: 157, vsAlias: 'Yasuo', vsLane: 'middle' };
+  const build = await service.matchup(versus);
+  assert.equal(build.vsChampionId, 157);
+  assert.equal(build.items[0].id, 3118);
+  await service.matchup(versus);
+  assert.equal(calls.length, 1);
+  assert.equal(await service.matchup({ ...versus, vsChampionId: 238, vsAlias: 'Zed' }), null);
+  await service.matchup({ ...versus, vsChampionId: 238, vsAlias: 'Zed' });
+  assert.equal(calls.length, 2);
+  clock.now += BUILD_FRESH_MS + 1;
+  await service.matchup(versus);
+  assert.equal(calls.length, 3);
+  // No lane, no matchup.
+  assert.equal(await service.matchup({ ...versus, lane: null }), null);
+});

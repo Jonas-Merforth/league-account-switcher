@@ -1,6 +1,8 @@
 const $ = (id) => document.getElementById(id);
 const STORE_KEY = 'itemOptimizer.selection';
 const LIVE_POLL_MS = 3000;
+// The analysis is refreshed every other look at the live game.
+const ANALYSIS_EVERY = 2;
 const THIN_SAMPLE = 100;
 const ORDINALS = ['1st', '2nd', '3rd', '4th', '5th', '6th'];
 const number = new Intl.NumberFormat('en-US');
@@ -12,7 +14,11 @@ const state = {
   follow: true,
   selection: { champion: null, mode: 'ranked', lane: '', tier: 'emerald_plus' },
   build: null,
+  analysis: null,
+  polls: 0,
   sort: { key: 'pickRate', descending: true },
+  // Until a column is clicked, the table sorts by damage once that is known.
+  sortChosen: false,
   loadId: 0
 };
 
@@ -128,43 +134,126 @@ function ownedItems() {
   return new Set(me && me.championId === state.build?.champion.id ? me.items.map((item) => item.id) : []);
 }
 
-function winRateCell(row, average) {
+function winRateCell(row, average, opponent) {
+  if (row.winRate == null) return el('td', { class: 'muted', text: '–' });
   const cell = el('td', {}, [document.createTextNode(percent(row.winRate))]);
   if (average !== null) {
     const delta = row.winRate - average;
     cell.append(el('span', { class: `delta ${delta >= 0 ? 'up' : 'down'}`,
       text: `${delta >= 0 ? '+' : '−'}${Math.abs(delta).toFixed(1)}` }));
   }
+  if (row.matchup && opponent) {
+    cell.append(el('span', { class: 'versus', text: `vs ${opponent.name} ${percent(row.matchup.winRate)}`,
+      title: `${number.format(row.matchup.games)} games against ${opponent.name}` }));
+  }
   return cell;
+}
+
+// The analysis of the running game, when it is about the build on screen.
+function activeAnalysis() {
+  const { analysis, build, live } = state;
+  if (!analysis?.ready || !build || !live.inGame) return null;
+  return analysis.champion.id === build.champion.id && live.mode === build.mode ? analysis : null;
+}
+
+const signed = (fraction) => `${fraction >= 0 ? '+' : '−'}${Math.abs(fraction * 100).toFixed(1)}%`;
+
+function gainCell(result, parts, best) {
+  if (!result) return el('td', { class: 'analysis-col' }, el('span', { class: 'gain none' }, el('b', { text: '–' })));
+  const detail = parts.filter(([, value]) => Math.abs(value) >= 0.0005).map(([label, value]) => `${label} ${signed(value)}`).join(', ');
+  const tone = Math.abs(result.gain) < 0.0005 ? ' zero' : best ? ' best' : '';
+  return el('td', { class: 'analysis-col', title: detail || null }, el('span', { class: `gain${tone}` }, [
+    el('b', { text: signed(result.gain) }),
+    result.perGold !== null && !tone.includes('zero') && el('small', { text: `${signed(result.perGold)} per 1,000 g` })
+  ]));
+}
+
+function showAnalysisLine(analysis) {
+  const line = $('analysisLine');
+  const { live, build } = state;
+  const relevant = live.inGame && build && live.me?.championId === build.champion.id && live.mode === build.mode;
+  line.classList.toggle('hidden', !relevant);
+  $('analysisFoot').classList.toggle('hidden', !analysis?.tracking);
+  if (!relevant) return;
+  line.dataset.state = 'wait';
+  if (!analysis) { line.textContent = 'Reading your game…'; return; }
+  if (!analysis.tracking) {
+    line.textContent = 'Turn on tracking in the app’s Live Stats tab to see what each item gains in this game.';
+    return;
+  }
+  const { sample, basis } = analysis;
+  const enoughDealt = sample.dealt >= sample.minDealt;
+  const enoughTaken = sample.taken >= sample.minTaken;
+  if (!enoughDealt && !enoughTaken) {
+    line.textContent = `Not enough fighting yet to value items: ${number.format(sample.dealt)} of ${number.format(sample.minDealt)} damage to champions.`;
+    return;
+  }
+  line.dataset.state = '';
+  const span = (side) => (basis[side] === 'recent' ? `the last ${Math.round(basis.window / 60)} minutes` : 'the whole game');
+  const parts = [];
+  if (enoughDealt) parts.push(`${number.format(sample.dealt)} damage dealt to champions (${span('offense')})`);
+  if (enoughTaken) parts.push(`${number.format(sample.taken)} taken from them (${span('defense')})`);
+  line.textContent = `Valued against this game: ${parts.join(', ')}.` +
+    (enoughDealt ? '' : ' Damage needs more hits on champions.') + (enoughTaken ? '' : ' Survivability needs more damage taken.');
 }
 
 function renderCandidates() {
   const { build, sort } = state;
   const owned = ownedItems();
-  const rows = [...build.candidates].sort((a, b) => {
+  const analysis = activeAnalysis();
+  const valued = new Map((analysis?.items || []).map((item) => [item.id, item]));
+  const listed = new Set(build.candidates.map((row) => row.id));
+  // Counter items the site does not list join once the game is analysed.
+  const extra = (analysis?.items || []).filter((item) => !listed.has(item.id) && !item.owned)
+    .map((item) => ({ id: item.id, name: item.name, cost: item.cost, winRate: null, pickRate: null, games: null, slot: null, minute: null }));
+  const perGold = (row, side) => valued.get(row.id)?.[side]?.perGold ?? null;
+  const all = [...build.candidates, ...extra].map((row) => ({ ...row, matchup: valued.get(row.id)?.matchup || null,
+    damage: perGold(row, 'offense'), survival: perGold(row, 'defense') }));
+  const bestOf = (key) => all.reduce((best, row) => (row[key] !== null && (best === null || row[key] > best) ? row[key] : best), null);
+  const best = { damage: bestOf('damage'), survival: bestOf('survival') };
+  $('candidates').classList.toggle('no-analysis', !analysis?.tracking);
+  showAnalysisLine(analysis);
+  const rows = all.sort((a, b) => {
     const left = a[sort.key] ?? (sort.descending ? -Infinity : Infinity);
     const right = b[sort.key] ?? (sort.descending ? -Infinity : Infinity);
     const order = typeof left === 'string' ? left.localeCompare(right) : left - right;
     return sort.descending ? -order : order;
   });
-  const top = Math.max(1, ...rows.map((row) => row.pickRate));
-  $('candidates').querySelector('tbody').replaceChildren(...rows.map((row) =>
-    el('tr', { class: row.games < THIN_SAMPLE ? 'thin' : null }, [
+  const top = Math.max(1, ...rows.map((row) => row.pickRate || 0));
+  $('candidates').querySelector('tbody').replaceChildren(...rows.map((row) => {
+    const item = valued.get(row.id);
+    const thin = row.games !== null && row.games < THIN_SAMPLE;
+    const cheaper = item && !item.owned && item.remainingCost < item.cost;
+    return el('tr', { class: item?.blockedBy ? 'blocked' : thin ? 'thin' : null }, [
       el('td', { class: 'left' }, el('div', { class: 'item' }, [
         itemIcon(row.id),
         el('span', { class: 'item-name', text: row.name }),
-        owned.has(row.id) && el('span', { class: 'chip', text: 'Owned' })
+        owned.has(row.id) && el('span', { class: 'chip', text: 'Owned' }),
+        item?.counter && el('span', { class: 'chip counter', text: item.counter,
+          title: row.games === null ? 'Rarely built on this champion; listed because it answers something specific.' : null }),
+        item?.blockedBy && el('span', { class: 'chip block', text: `Not with ${item.blockedBy}`,
+          title: 'League lets you own only one item of this kind.' }),
+        item?.partial && !item.owned && !item.blockedBy && el('span', { class: 'chip est', text: '≈',
+          title: 'Has an effect that is not fully counted. The numbers cover its stats and the part that is.' }),
+        item?.utility.length > 0 && el('span', { class: 'item-note', text: item.utility.join(', ') })
       ])),
-      el('td', { class: 'cost', text: row.cost ? number.format(row.cost) : '–' }),
-      winRateCell(row, build.winRate),
-      el('td', {}, el('span', { class: 'bar-cell' }, [
+      el('td', { class: 'cost', text: row.cost ? number.format(cheaper ? item.remainingCost : row.cost) : '–',
+        title: cheaper ? `${number.format(row.cost)} in full; you own parts of it` : null }),
+      gainCell(item?.offense, item?.offense ? [['Stats', item.offense.parts.stats], ['Penetration', item.offense.parts.pen],
+        ['Effects', item.offense.parts.effects]] : [], best.damage !== null && row.damage === best.damage),
+      gainCell(item?.defense, item?.defense ? [['Stats', item.defense.parts.stats], ['Effects', item.defense.parts.effects]] : [],
+        best.survival !== null && row.survival === best.survival),
+      winRateCell(row, build.winRate, analysis?.opponent),
+      row.pickRate === null ? el('td', { class: 'muted', text: '–' }) : el('td', {}, el('span', { class: 'bar-cell' }, [
         el('span', { class: 'bar' }, el('i', { barWidth: `${Math.min(100, row.pickRate / top * 100).toFixed(1)}%` })),
         document.createTextNode(percent(row.pickRate))
       ])),
-      el('td', { text: number.format(row.games), title: row.games < THIN_SAMPLE ? 'Few games: treat the win rate with care' : null }),
-      el('td', { text: `${ORDINALS[row.slot - 1] || ''} item` }),
+      el('td', { class: row.games === null ? 'muted' : null, text: row.games === null ? '–' : number.format(row.games),
+        title: thin ? 'Few games: treat the win rate with care' : null }),
+      el('td', { class: row.slot ? null : 'muted', text: row.slot ? `${ORDINALS[row.slot - 1] || ''} item` : '–' }),
       el('td', { class: row.minute ? null : 'muted', text: row.minute ? `${row.minute} min` : '–' })
-    ])));
+    ]);
+  }));
   for (const header of $('candidates').querySelectorAll('th[data-sort]')) {
     if (header.dataset.sort === sort.key) header.setAttribute('aria-sort', sort.descending ? 'descending' : 'ascending');
     else header.removeAttribute('aria-sort');
@@ -253,6 +342,30 @@ function followLive() {
   void select({ champion: me.championId, mode: state.live.mode, lane: me.lane || '' }, { manual: false });
 }
 
+// Returns whether there is something new to draw.
+async function refreshAnalysis(force) {
+  const { live, build, selection } = state;
+  const wanted = live.inGame && build && live.me?.championId === build.champion.id && live.mode === build.mode;
+  if (!wanted) {
+    const had = state.analysis !== null;
+    state.analysis = null;
+    return had;
+  }
+  if (!force && state.analysis && state.polls++ % ANALYSIS_EVERY) return false;
+  const params = new URLSearchParams({ tier: selection.tier });
+  if (selection.lane) params.set('lane', selection.lane);
+  try {
+    state.analysis = await getJson(`/api/analysis?${params}`);
+  } catch {
+    return false;
+  }
+  // The app's own ranking leads once it has numbers, unless a column was chosen.
+  if (!state.sortChosen && state.analysis.tracking && state.analysis.items?.some((item) => item.offense)) {
+    state.sort = { key: 'damage', descending: true };
+  }
+  return true;
+}
+
 async function pollLive() {
   if (!document.hidden) {
     try {
@@ -262,7 +375,9 @@ async function pollLive() {
       if (!state.live.inGame) state.liveKey = null;
       followLive();
       const owned = ownedItems();
-      if (state.build && (owned.size !== previous.size || [...owned].some((id) => !previous.has(id)))) renderCandidates();
+      const changed = owned.size !== previous.size || [...owned].some((id) => !previous.has(id));
+      const analysed = await refreshAnalysis(changed);
+      if (state.build && (changed || analysed)) renderCandidates();
     } catch {
       state.live = { inGame: false };
       $('liveStatus').dataset.state = 'off';
@@ -291,6 +406,7 @@ function wireControls() {
     const sortBy = () => {
       const key = header.dataset.sort;
       const ascendingFirst = key === 'name' || key === 'slot' || key === 'minute' || key === 'cost';
+      state.sortChosen = true;
       state.sort = state.sort.key === key
         ? { key, descending: !state.sort.descending }
         : { key, descending: !ascendingFirst };

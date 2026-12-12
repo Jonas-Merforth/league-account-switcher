@@ -184,6 +184,11 @@ export class DamageRecorder {
       ...(objectives && { objectives }),
       ...damage, fightGap: this.fightGap };
   }
+  // What the item optimizer reads from the running recording.
+  optimizerSnapshot() {
+    const { gameTime, penetration, healing, incoming, dealt } = this.snapshot('champion');
+    return { gameTime, penetration, healing, incoming, dealt, profile: this.live?.combatProfile() || null };
+  }
   status(target, savedId) {
     const state = this.snapshot(target);
     const showLastGame = !state.gameStartedAt && !state.samples;

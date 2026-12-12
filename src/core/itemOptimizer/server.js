@@ -2,10 +2,19 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { DEFAULT_TIER, LANE_LABELS, selectCandidates, TIERS } from './buildSources.js';
+import { evaluateItems, MIN_INCOMING, MIN_OUTGOING } from './engine.js';
+import { buildContext, engineItem } from './gameContext.js';
+import { COUNTER_ITEMS } from './itemEffects.js';
 import { summarizeLiveGame } from './liveState.js';
 
 export const OPTIMIZER_PORT = 47633;
 const LIVE_TTL_MS = 1500;
+const ANALYSIS_TTL_MS = 2000;
+// Counter items only join when they fit the champion's build: no Ability
+// Power items for Attack Damage champions, and the other way round.
+const LEAN_AP_ONLY = 0.7;
+const LEAN_AD_ONLY = 0.3;
+const MATCHUP_MIN_GAMES = 30;
 const PAGE_FILES = Object.freeze({
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/optimizer.js': ['optimizer.js', 'text/javascript; charset=utf-8'],
@@ -21,11 +30,13 @@ class RequestError extends Error {
 // The Item Optimizer page, served to the user's own browser. It listens on
 // this computer only and answers read-only requests.
 export class OptimizerServer {
-  constructor({ pageDirectory, builds, staticData, readGame, port = OPTIMIZER_PORT, log = () => {} }) {
+  constructor({ pageDirectory, builds, staticData, readGame, readTracked = () => null, port = OPTIMIZER_PORT, log = () => {} }) {
     this.pageDirectory = pageDirectory;
     this.builds = builds;
     this.staticData = staticData;
     this.readGame = readGame;
+    this.readTracked = readTracked;
+    this.analyses = new Map();
     this.port = port;
     this.log = log;
     this.server = null;
@@ -106,6 +117,7 @@ export class OptimizerServer {
       if (url.pathname === '/api/options') return json(200, await this.options());
       if (url.pathname === '/api/live') return json(200, await this.liveState());
       if (url.pathname === '/api/build') return json(200, await this.build(url.searchParams));
+      if (url.pathname === '/api/analysis') return json(200, await this.analysis(url.searchParams));
       throw new RequestError(404, 'Not found.');
     } catch (error) {
       if (!(error instanceof RequestError)) this.log(`Item optimizer: request failed (${error.message}).`, 'warn');
@@ -130,13 +142,88 @@ export class OptimizerServer {
     const now = Date.now();
     if (!this.live.request && now - this.live.at >= LIVE_TTL_MS) {
       this.live.request = Promise.all([this.readGame(), this.staticData.get().catch(() => null)])
-        .then(([game, data]) => summarizeLiveGame(game, data?.champions))
-        .catch(() => ({ inGame: false }))
-        .then((state) => { this.live.data = state; this.live.at = Date.now(); })
+        .then(([game, data]) => ({ game, state: summarizeLiveGame(game, data?.champions) }))
+        .catch(() => ({ game: null, state: { inGame: false } }))
+        .then(({ game, state }) => { this.live.data = state; this.live.game = game; this.live.at = Date.now(); })
         .finally(() => { this.live.request = null; });
     }
     if (this.live.request) await this.live.request;
     return this.live.data;
+  }
+
+  // Several tabs asking at once share one calculation.
+  analysis(params) {
+    const key = `${params.get('lane') || ''}|${params.get('tier') || ''}`;
+    const saved = this.analyses.get(key);
+    if (saved && Date.now() - saved.at < ANALYSIS_TTL_MS) return saved.result;
+    const result = this.analyze(params);
+    this.analyses.set(key, { at: Date.now(), result });
+    result.catch(() => this.analyses.delete(key));
+    return result;
+  }
+
+  // Every candidate item for the champion in the running game, valued
+  // against that game.
+  async analyze(params) {
+    const data = await this.staticData.get();
+    const state = await this.liveState();
+    const game = this.live.game;
+    const me = state?.inGame ? state.me : null;
+    if (!me?.championId) return { inGame: false };
+    const lane = params.get('lane') || me.lane || null;
+    const tier = params.get('tier') || DEFAULT_TIER;
+    const finished = (id) => !data.items[id] || data.items[id].finished;
+    let build = null;
+    try {
+      build = await this.builds.get({ championId: me.championId, alias: me.alias, lane, mode: state.mode, tier });
+    } catch (error) {
+      if (/^Unknown /.test(error.message)) throw new RequestError(400, error.message);
+    }
+    const site = build ? selectCandidates(build, { isFinished: finished }) : [];
+    let tracked = null;
+    try { tracked = this.readTracked() || null; } catch { /* Tracking is off or between games. */ }
+    const context = buildContext({ game, tracked, staticData: data, candidates: site });
+    if (!context) return { inGame: true, ready: false };
+
+    const rows = new Map(site.map((row) => [row.id, { site: row, counter: COUNTER_ITEMS[row.id] || null }]));
+    const available = state.mode === 'aram' ? 'aram' : 'rift';
+    for (const [key, label] of Object.entries(COUNTER_ITEMS)) {
+      const id = Number(key);
+      const item = data.items[id];
+      if (rows.has(id) || !item?.finished || !item[available]) continue;
+      const stats = item.stats || {};
+      const magic = stats.ap > 0 || stats.magicPen > 0 || stats.magicPenPct > 0;
+      const physical = stats.ad > 0 || stats.lethality > 0 || stats.crit > 0 || stats.armorPenPct > 0;
+      if ((magic && !physical && context.apLean < LEAN_AD_ONLY) || (physical && !magic && context.apLean > LEAN_AP_ONLY)) continue;
+      rows.set(id, { site: null, counter: label });
+    }
+
+    const opponent = state.mode === 'ranked' && me.lane
+      ? state.enemies.find((enemy) => enemy.lane === me.lane && enemy.championId) : null;
+    const matchup = opponent ? await this.builds.matchup({ championId: me.championId, alias: me.alias,
+      vsChampionId: opponent.championId, vsAlias: opponent.alias, lane: me.lane, vsLane: opponent.lane, tier })
+      .catch(() => null) : null;
+    const versus = new Map((matchup?.items || []).map((row) => [row.id, row]));
+
+    const engineItems = [...rows.keys()].map((id) => engineItem(id, data)).filter(Boolean);
+    const items = evaluateItems(engineItems, context).map((result) => {
+      const row = rows.get(result.id);
+      const against = versus.get(result.id);
+      return { ...result, name: data.items[result.id].name, counter: row.counter,
+        site: row.site && { winRate: row.site.winRate, pickRate: row.site.pickRate, games: row.site.games,
+          slot: row.site.slot, minute: row.site.minute ?? null },
+        matchup: against && against.games >= MATCHUP_MIN_GAMES ? { winRate: against.winRate, games: against.games } : null };
+    });
+    return {
+      inGame: true, ready: true, tracking: context.tracked,
+      champion: { id: me.championId, name: me.name },
+      opponent: matchup ? { name: opponent.name, games: matchup.games } : null,
+      basis: context.basis,
+      sample: { dealt: Math.round(context.outgoingTotal), taken: Math.round(context.incomingTotal),
+        minDealt: MIN_OUTGOING, minTaken: MIN_INCOMING },
+      effectNumbers: data.effectsLoaded ? 'game' : 'built-in',
+      items
+    };
   }
 
   async build(params) {

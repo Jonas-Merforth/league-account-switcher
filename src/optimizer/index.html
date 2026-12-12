@@ -50,6 +50,7 @@
         <div>
           <h2 id="candidatesTitle">Items to choose from</h2>
           <p id="candidatesSub" class="sub"></p>
+          <p id="analysisLine" class="sub analysis-line hidden" role="status"></p>
         </div>
       </header>
       <div class="table-wrap">
@@ -58,6 +59,8 @@
             <tr>
               <th scope="col" data-sort="name" class="left">Item</th>
               <th scope="col" data-sort="cost">Cost</th>
+              <th scope="col" data-sort="damage" class="analysis-col" title="How much more damage to champions your tracked hits would have dealt with this item. The small number is per 1,000 gold still to pay.">Damage</th>
+              <th scope="col" data-sort="survival" class="analysis-col" title="How much more of the enemies' tracked damage it would take to bring you down with this item. The small number is per 1,000 gold still to pay.">Survivability</th>
               <th scope="col" data-sort="winRate">Win rate</th>
               <th scope="col" data-sort="pickRate">Pick rate</th>
               <th scope="col" data-sort="games">Games</th>
@@ -68,6 +71,7 @@
           <tbody></tbody>
         </table>
       </div>
+      <p id="analysisFoot" class="foot hidden">Damage and Survivability are worked out from this game: your hits against each enemy&rsquo;s current Armor, Magic Resist and Health, and their hits against yours. Penetration, resistances and Health follow League&rsquo;s formulas; how far abilities grow with Attack Damage or Ability Power, and how often conditional effects are active, are estimates. <span class="chip est">&asymp;</span> marks items with an effect that is not fully counted.</p>
       <p class="foot">Win rates of late items run high, because mostly long, winning games get that far. Compare items bought at a similar time.</p>
     </section>
 
@@ -93,7 +97,7 @@
   </main>
 
   <footer class="page-foot">
-    <p>This first version shows which items are good on your champion in general. Ranking them by what they gain in your actual game comes next.</p>
+    <p>With tracking on in the app&rsquo;s Live Stats tab, every item is also valued against your running game. Clear &ldquo;buy next&rdquo; verdicts come next.</p>
   </footer>
 
   <script type="module" src="/optimizer.js"></script>

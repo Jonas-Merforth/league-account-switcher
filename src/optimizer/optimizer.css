@@ -142,3 +142,19 @@ tbody tr.thin td { color: var(--muted); }
   .grid { grid-template-columns: minmax(0, 1fr); }
   .check { margin-left: 0; }
 }
+
+/* What an item gains in the running game. */
+table.no-analysis .analysis-col { display: none; }
+.analysis-line { color: var(--text); }
+.analysis-line[data-state="wait"] { color: var(--yellow); }
+.gain { display: inline-flex; flex-direction: column; align-items: flex-end; line-height: 1.2; }
+.gain b { font-weight: 600; }
+.gain small { color: var(--muted); font-size: 11.5px; }
+.gain.best b { color: var(--green); }
+.gain.none b, .gain.zero b { color: var(--muted); font-weight: 400; }
+.chip.counter { background: #12303a; color: #7fd8ea; }
+.chip.est { background: #3a3016; color: #e6c36a; }
+.chip.block { background: #3a1a22; color: #f09aa8; }
+.item-note { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.versus { display: block; color: var(--muted); font-size: 11.5px; }
+tbody tr.blocked td { color: var(--muted); }

@@ -1,6 +1,14 @@
 import { fetchJson as defaultFetchJson } from './httpJson.js';
+import { effectValuesFromGameData, itemGroupsFromGameData } from './itemEffects.js';
+import { hasItemEffect, parseItemStats } from './itemStats.js';
 
 const DDRAGON = 'https://ddragon.leagueoflegends.com';
+// CommunityDragon mirrors the game's own item file, which holds the exact
+// numbers behind item effects.
+const GAME_ITEMS = 'https://raw.communitydragon.org/latest/game/items.cdtb.bin.json';
+const GAME_ITEMS_MAX_BYTES = 64 * 1024 * 1024;
+// Bumped when the saved shape changes, so an old file is not read as new.
+const CACHE_NAME = 'static-v3';
 const REFRESH_MS = 6 * 60 * 60 * 1000;
 const RETRY_MS = 60 * 1000;
 const SUMMONERS_RIFT = '11';
@@ -29,7 +37,9 @@ export function itemTable(json) {
     const finished = entry.gold?.purchasable !== false && !entry.into?.length && !boots &&
       !tags.includes('Consumable') && !tags.includes('Trinket') && cost >= 1500;
     items[id] = { name: entry.name.replace(/<[^>]*>/g, ''), cost, boots, finished,
-      rift: entry.maps?.[SUMMONERS_RIFT] !== false, aram: entry.maps?.[HOWLING_ABYSS] !== false };
+      rift: entry.maps?.[SUMMONERS_RIFT] !== false, aram: entry.maps?.[HOWLING_ABYSS] !== false,
+      stats: parseItemStats(entry.description), described: hasItemEffect(entry.description),
+      from: (Array.isArray(entry.from) ? entry.from : []).map(Number).filter((part) => Number.isInteger(part) && part > 0) };
   }
   return items;
 }
@@ -44,16 +54,17 @@ export class StaticData {
     this.data = null;
     this.checkedAt = 0;
     this.request = null;
+    this.effectsRequest = null;
   }
   async get() {
-    if (!this.data) this.data = this.cache.read('static');
+    if (!this.data) this.data = this.cache.read(CACHE_NAME);
     const age = this.now() - this.checkedAt;
     if (this.data && age < REFRESH_MS) return this.data;
     if (!this.request) {
       this.request = this.load().then((data) => {
         this.data = data;
         this.checkedAt = this.now();
-        this.cache.write('static', data);
+        this.cache.write(CACHE_NAME, data);
       }).catch((error) => {
         // Try again soon, and keep serving what is on disk.
         this.checkedAt = this.now() - REFRESH_MS + RETRY_MS;
@@ -67,14 +78,34 @@ export class StaticData {
     const versions = await this.fetchJson(`${DDRAGON}/api/versions.json`);
     const version = Array.isArray(versions) ? versions.find((entry) => /^\d+\.\d+\.\d+$/.test(entry)) : null;
     if (!version) throw new Error('no game version listed');
-    if (this.data?.version === version) return this.data;
+    if (this.data?.version === version) {
+      this.loadEffectValues(this.data);
+      return this.data;
+    }
     const [champions, items] = await Promise.all([
       this.fetchJson(`${DDRAGON}/cdn/${version}/data/en_US/champion.json`),
       this.fetchJson(`${DDRAGON}/cdn/${version}/data/en_US/item.json`)
     ]);
     const data = { version, champions: championList(champions), items: itemTable(items),
-      itemIcons: `${DDRAGON}/cdn/${version}/img/item/` };
+      itemIcons: `${DDRAGON}/cdn/${version}/img/item/`, effectValues: {}, itemGroups: {}, effectsLoaded: false };
     if (!data.champions.length || !Object.keys(data.items).length) throw new Error('empty game data');
+    this.loadEffectValues(data);
     return data;
+  }
+  // The effect numbers are a large download, so nothing waits for them.
+  // Until they arrive the engine uses the numbers it was written with.
+  loadEffectValues(data) {
+    if (data.effectsLoaded || this.effectsRequest) return;
+    this.effectsRequest = this.fetchJson(GAME_ITEMS, { timeout: 60_000, maxBytes: GAME_ITEMS_MAX_BYTES })
+      .then((bin) => {
+        const values = effectValuesFromGameData(bin);
+        if (!Object.keys(values).length) return;
+        data.effectValues = values;
+        data.itemGroups = itemGroupsFromGameData(bin);
+        data.effectsLoaded = true;
+        this.cache.write(CACHE_NAME, data);
+      })
+      .catch(() => { /* Tried again at the next refresh. */ })
+      .finally(() => { this.effectsRequest = null; });
   }
 }

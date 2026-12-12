@@ -15,6 +15,7 @@ import { DefenseTracker } from './defenseTracker.js';
 import { classifyPlayer } from './playerRole.js';
 import { StableRoster } from './stableRoster.js';
 import { readChampionReplication } from './liveReplication.js';
+import { summarizeCombat } from './itemOptimizer/combatEvents.js';
 
 const RECAP_PAIR_WINDOW_MS = 2;
 const MAX_FIGHT_MARKERS = 100_000;
@@ -814,6 +815,28 @@ export class DamageLive {
     const key = [this.penetration.buildKey, snap.state, snap.state === 'early' ? '' : snap.even, items[0]?.id].join('|');
     const { rows, ...advice } = this.defenseHold.settle(this.lastGameTime, { ...snap.advice, rows: { best, second, units, items } }, key);
     return { ...snap, ...rows, advice };
+  }
+  // How the player's damage to each enemy champion, and theirs to the player,
+  // splits into basic attacks, abilities and the rest. For the item optimizer.
+  combatProfile() {
+    if (this.protocolError || this.ownerConflict || !this.owner || this.lastGameTime === null || this.tracker.gameId === null) return null;
+    const myTeam = this.teamLive.teams.get(this.owner);
+    const champions = new Map();
+    for (const [id, model] of this.heroes) {
+      if (id === this.owner || !this.rosterModels.has(model)) continue;
+      const team = this.teamLive.teams.get(id);
+      if (myTeam && team && team === myTeam) continue;
+      champions.set(id, this.rosterNames.get(model) || model);
+    }
+    const groups = new Map();
+    const groupOf = (key) => {
+      if (!key) return 'other';
+      let group = groups.get(key);
+      if (!group) groups.set(key, group = this.sourceNames.label(key).group);
+      return group;
+    };
+    return summarizeCombat(this.tracker.events, { ownerId: this.owner, champions, groupOf,
+      now: Math.max(this.lastGameTime, this.tracker.lastTime) });
   }
   // Every champion's healing, shield absorption, and health lost since the recording began.
   healingSnapshot(ownTaken, attackers = [], role = null) {
