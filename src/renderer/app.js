@@ -2888,6 +2888,12 @@ function wireEvents() {
     const result = await api.openOpgg();
     if (result && result.error) showMessage('OP.GG', escapeHtml(result.error));
   });
+  const openItemOptimizer = async () => {
+    const result = await api.openItemOptimizer();
+    if (result && result.error) showMessage('Item Optimizer', escapeHtml(result.error));
+  };
+  $('optimizerBtn').addEventListener('click', openItemOptimizer);
+  $('damageOptimizer').addEventListener('click', openItemOptimizer);
   $('githubBtn').addEventListener('click', () =>
     api.openExternal('https://github.com/Jonas-Merforth/league-account-switcher'));
   $('emptyHelp').addEventListener('click', (e) => { e.preventDefault(); api.openHelp(); });

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Item Optimizer</title>
+  <link rel="stylesheet" href="/optimizer.css">
+</head>
+<body>
+  <header class="top">
+    <div class="top-title">
+      <h1>Item Optimizer</h1>
+      <span id="liveStatus" class="pill" data-state="off" role="status">No live game</span>
+    </div>
+    <p id="sourceLine" class="source" aria-live="polite"></p>
+  </header>
+
+  <section class="controls" aria-label="What to show">
+    <label class="field">
+      <span>Champion</span>
+      <select id="champion"></select>
+    </label>
+    <div class="field">
+      <span id="modeLabel">Mode</span>
+      <div id="mode" class="seg" role="radiogroup" aria-labelledby="modeLabel">
+        <label><input type="radio" name="mode" value="ranked" checked><span>Summoner&rsquo;s Rift</span></label>
+        <label><input type="radio" name="mode" value="aram"><span>ARAM</span></label>
+      </div>
+    </div>
+    <div id="laneField" class="field">
+      <span id="laneLabel">Role</span>
+      <div id="lane" class="seg" role="radiogroup" aria-labelledby="laneLabel"></div>
+    </div>
+    <label id="tierField" class="field">
+      <span>Builds from</span>
+      <select id="tier"></select>
+    </label>
+    <label class="check">
+      <input id="follow" type="checkbox" checked>
+      <span>Follow my live game</span>
+    </label>
+  </section>
+
+  <p id="notice" class="notice hidden" role="status"></p>
+  <p id="message" class="message" role="status">Loading&hellip;</p>
+
+  <main id="content" class="grid hidden">
+    <section class="card wide" aria-labelledby="candidatesTitle">
+      <header class="card-head">
+        <div>
+          <h2 id="candidatesTitle">Items to choose from</h2>
+          <p id="candidatesSub" class="sub"></p>
+        </div>
+      </header>
+      <div class="table-wrap">
+        <table id="candidates">
+          <thead>
+            <tr>
+              <th scope="col" data-sort="name" class="left">Item</th>
+              <th scope="col" data-sort="cost">Cost</th>
+              <th scope="col" data-sort="winRate">Win rate</th>
+              <th scope="col" data-sort="pickRate">Pick rate</th>
+              <th scope="col" data-sort="games">Games</th>
+              <th scope="col" data-sort="slot">Usually</th>
+              <th scope="col" data-sort="minute">Bought at</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="foot">Win rates of late items run high, because mostly long, winning games get that far. Compare items bought at a similar time.</p>
+    </section>
+
+    <section class="card wide" aria-labelledby="orderTitle">
+      <header class="card-head">
+        <div>
+          <h2 id="orderTitle">Build order</h2>
+          <p class="sub">The most common choices for each item slot, boots not counted.</p>
+        </div>
+      </header>
+      <div id="slots" class="slots"></div>
+    </section>
+
+    <section class="card" aria-labelledby="bootsTitle">
+      <header class="card-head"><h2 id="bootsTitle">Boots</h2></header>
+      <div id="boots" class="rows"></div>
+    </section>
+
+    <section class="card" aria-labelledby="startTitle">
+      <header class="card-head"><h2 id="startTitle">Starting items</h2></header>
+      <div id="starting" class="rows"></div>
+    </section>
+  </main>
+
+  <footer class="page-foot">
+    <p>This first version shows which items are good on your champion in general. Ranking them by what they gain in your actual game comes next.</p>
+  </footer>
+
+  <script type="module" src="/optimizer.js"></script>
+</body>
+</html>

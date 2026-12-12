@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('api', {
   openHelp: () => ipcRenderer.invoke('help:open'),
   openPorofessor: () => ipcRenderer.invoke('porofessor:open'),
   openOpgg: () => ipcRenderer.invoke('opgg:open'),
+  openItemOptimizer: () => ipcRenderer.invoke('optimizer:open'),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   refreshFriendsPoc: (payload) => ipcRenderer.invoke('friends:poc-refresh', payload),
   validateFriendsPocSession: (accountId) => ipcRenderer.invoke('friends:poc-validate-session', { accountId }),

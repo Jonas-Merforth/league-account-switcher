@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { AccountManager, probeSignedIn } from '../core/accountManager.js';
 import { createUpdater } from './updater.js';
 import { LcuClient } from '../core/lcu.js';
-import { DamageRecorder } from '../core/damageRecorder.js';
+import { DamageRecorder, readLiveGame } from '../core/damageRecorder.js';
+import { BuildDataService } from '../core/itemOptimizer/buildData.js';
+import { JsonCache } from '../core/itemOptimizer/jsonCache.js';
+import { OptimizerServer } from '../core/itemOptimizer/server.js';
+import { StaticData } from '../core/itemOptimizer/staticData.js';
 import { pruneStaleCaptures } from '../core/damageTemporaryFiles.js';
 import { LiveIcons } from '../core/liveIcons.js';
 import { loadWindowBounds, saveWindowBounds } from '../core/windowBounds.js';
@@ -88,6 +92,7 @@ const TRAY_PNG = path.join(__dirname, '..', 'assets', 'tray.png');
 const PRELOAD = path.join(__dirname, '..', 'preload', 'preload.cjs');
 const INDEX_HTML = path.join(__dirname, '..', 'renderer', 'index.html');
 const HELP_HTML = path.join(__dirname, '..', 'help', 'help.html');
+const OPTIMIZER_PAGE = path.join(__dirname, '..', 'optimizer');
 
 const STARTED_HIDDEN = process.argv.includes('--hidden');
 // Diagnostic boot mode (LAS_SELFTEST=1): load everything headless, verify the renderer/preload/IPC
@@ -122,6 +127,14 @@ const liveIcons = new LiveIcons({
   readChampions: () => lcu.forCurrentSession().get('/lol-game-data/assets/v1/champion-summary.json'),
   readItems: () => lcu.forCurrentSession().get('/lol-game-data/assets/v1/items.json'),
   readAsset: (endpoint) => lcu.forCurrentSession().getBuffer(endpoint)
+});
+const optimizerCache = new JsonCache(path.join(app.getPath('userData'), 'item-optimizer'));
+const optimizerServer = new OptimizerServer({
+  pageDirectory: OPTIMIZER_PAGE,
+  builds: new BuildDataService({ cache: optimizerCache, log }),
+  staticData: new StaticData({ cache: optimizerCache }),
+  readGame: readLiveGame,
+  log
 });
 const friendRankService = new FriendRankService({ lcu, log });
 const spectatorStatsService = new SpectatorStatsService({
@@ -558,6 +571,13 @@ function runSelfTest() {
           'JSON.stringify({ sections: document.querySelectorAll(".section").length, names: [...document.querySelectorAll(".section-name")].map(n => n.textContent), cardsInSections: document.querySelectorAll(".section-body .account-card").length, addBtn: !!document.querySelector(".add-section") })'
         );
         out(`sections=${sections}`);
+        const optimizerUi = await wc.executeJavaScript(
+          '!!(window.api.openItemOptimizer && document.getElementById("optimizerBtn") && document.getElementById("damageOptimizer"))'
+        );
+        // Starts the page server without opening the browser.
+        const optimizerPage = await fetch(await optimizerServer.start())
+          .then(async (response) => response.ok && /<title>Item Optimizer<\/title>/.test(await response.text()));
+        out(`optimizer-ui=${optimizerUi} optimizer-page=${optimizerPage}`);
       } catch (error) {
         out(`probe-error: ${error.message}`);
       }
@@ -630,6 +650,7 @@ app.on('before-quit', (event) => {
   if (!shutdownComplete) event.preventDefault();
   queueRelay?.stop();
   spectatorStatsService.stop();
+  void optimizerServer.stop();
   monitor.stop();
   cleanupMonitor?.stop();
   cancelBaselineCapture();
@@ -1549,6 +1570,17 @@ async function openStatsSite(buildUrl) {
 }
 
 ipcMain.handle('porofessor:open', () => openStatsSite(buildPorofessorLiveUrl));
+// The Item Optimizer is a page this app serves to the user's own browser.
+ipcMain.handle('optimizer:open', async () => {
+  try {
+    const url = await optimizerServer.start();
+    shell.openExternal(url);
+    return { ok: true, url };
+  } catch (error) {
+    log(`Item optimizer: could not start (${error.message}).`, 'warn');
+    return { error: 'The Item Optimizer page could not be started.' };
+  }
+});
 ipcMain.handle('opgg:open', () => openStatsSite(buildOpggProfileUrl));
 
 ipcMain.handle('app:openExternal', (_event, url) => {
