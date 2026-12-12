@@ -3,7 +3,7 @@ import { DamageWire, readDamageSession } from './damageWire.js';
 import { damagePacketOwner } from './livePacketReader.js';
 import { protocol16_22 } from './liveProtocol.js';
 import { DamageTracker, DEFAULT_FIGHT_GAP } from './damageTracker.js';
-import { DamageSourceNames, championModelName, labelSources } from './damageSources.js';
+import { DamageSourceNames, basicAttackHashes, championModelName, labelSources } from './damageSources.js';
 import { TeamLiveEstimate } from './damageTeamLive.js';
 import { HealingTracker, antiHealAdvice, antiShieldAdvice, isAntiHealItem, isAntiShieldItem } from './healingTracker.js';
 import { GoldTracker, isAramGame } from './goldTracker.js';
@@ -12,6 +12,12 @@ import { readChampionReplication } from './liveReplication.js';
 
 const RECAP_PAIR_WINDOW_MS = 2;
 const MAX_FIGHT_MARKERS = 100_000;
+// Thornmail and Bramble Vest wound enemies who hit their owner. Other Wounds
+// items wound the enemies their owner damages.
+const REFLECT_WOUND_ITEMS = new Set([3075, 3076]);
+// Basic attacks use spell slots 64 to 81 (attacks, then critical attacks).
+const FIRST_ATTACK_SLOT = 64;
+const LAST_ATTACK_SLOT = 81;
 const sourceKey = (event) =>
   [event.candidateHash, event.candidateScriptHash, event.candidateMissileHash].map((hash) => (hash >>> 0).toString(16)).join(':');
 
@@ -40,6 +46,9 @@ export class DamageLive {
     this.penetration = new PenetrationTracker();
     this.antiHealItems = null;
     this.antiHealHolders = [];
+    this.woundHolders = new Map();
+    this.woundCursor = 0;
+    this.attackHashes = new Map();
     this.antiShieldItems = null;
     this.antiShieldHolders = [];
     this.isAram = false;
@@ -91,8 +100,11 @@ export class DamageLive {
           this.healing.shieldGrant(event);
           return;
         }
-        if (event.support === 'heal') this.healing.heal(event);
+        // The estimate settles the hits before this heal first, so the heal
+        // is checked against every Wounds contact that precedes it.
         this.teamLive[event.support](event);
+        this.noteWounds(event.time);
+        if (event.support === 'heal') this.healing.heal(event);
       },
       onPacket: ({ type, fields, direction, time }) => {
         if (direction === 'in' && (type === protocol.marker || type === protocol.replication)) {
@@ -132,6 +144,11 @@ export class DamageLive {
           // In stream order, so the estimate can take these out of the health drop that follows.
           this.teamLive.ownHit({ sourceId: event.candidateSourceNetId, targetId: event.candidateTargetNetId,
             amount: event.candidateAmount, time: this.gameTimeAt(event.time, 5000) });
+          this.noteWounds(event.time);
+          // Your own Thornmail only wounds basic attackers, which your own hits can tell apart.
+          if (incoming && this.woundHolders.get(this.owner) === 'reflect' && this.isBasicAttack(event)) {
+            this.healing.wound(event.candidateSourceNetId, event.time);
+          }
         }
         if (this.pending.length >= 200000) { this.clockLoss = true; return; }
         this.pending.push(event);
@@ -185,6 +202,7 @@ export class DamageLive {
       this.recapCandidate = null;
       this.recapOwnerUpdateAt = undefined;
       this.teamLive = new TeamLiveEstimate();
+      this.woundCursor = 0;
       this.penetration.resetHits();
       this.fightMarkers = [];
     }
@@ -210,7 +228,7 @@ export class DamageLive {
         this.noteHotfixDecoded();
         this.teamLive.marker(event);
         if (this.teamLive.teams.has(event.owner) || this.heroes.has(event.owner)) {
-          this.healing.marker(event.owner);
+          this.healing.marker(event.owner, { champion: !!event.champion, time });
         }
         if (event.champion && event.owner === this.owner && !this.ownerConflict &&
             event.time !== this.fightMarkers.at(-1)?.time) {
@@ -222,7 +240,7 @@ export class DamageLive {
       const { time: tick, vector } = decoder.decodeReplication(fields);
       this.noteHotfixDecoded();
       this.teamLive.replication({ time: tick, at: time });
-      this.healing.replication(tick);
+      this.healing.replication(tick, time);
       const isChampion = (id) => this.teamLive.teams.has(id) || this.heroes.has(id);
       for (const update of readChampionReplication(vector, isChampion)) {
         if (update.health !== undefined && this.teamLive.teams.has(update.id)) {
@@ -233,11 +251,50 @@ export class DamageLive {
           this.healing.vital(update);
         }
         if (update.armor !== undefined || update.mr !== undefined ||
-            update.bonusArmor !== undefined || update.bonusMr !== undefined) {
+            update.bonusArmor !== undefined || update.bonusMr !== undefined ||
+            update.maxHealth !== undefined) {
           this.penetration.resist(update);
         }
       }
     } catch { this.teamLiveLoss++; this.failHotfix(); }
+    finally { this.noteWounds(time); }
+  }
+  // Allies who own a Wounds item, by champion object ID.
+  refreshWoundHolders() {
+    const holders = new Map();
+    const myTeam = this.ownerConflict ? undefined : this.teamLive.teams.get(this.owner);
+    if (myTeam) {
+      for (const [id, model] of this.heroes) {
+        if (this.teamLive.teams.get(id) !== myTeam) continue;
+        const name = this.rosterNames.get(model) || model;
+        const holder = this.antiHealHolders.find((entry) => entry.side === 'ally' && entry.name === name);
+        if (holder) holders.set(id, holder.reflect ? 'reflect' : 'hit');
+      }
+    }
+    this.woundHolders = holders;
+    this.healing.trackWounds(holders.size > 0);
+  }
+  // Marks enemies as wounded from the hits the team estimate has attributed
+  // since the last call. `time` is the packet time, like the heal events.
+  noteWounds(time) {
+    const events = this.teamLive.events;
+    if (!this.woundHolders.size) { this.woundCursor = events.length; return; }
+    for (; this.woundCursor < events.length; this.woundCursor++) {
+      const { sourceId, targetId } = events[this.woundCursor];
+      if (this.woundHolders.get(sourceId) === 'hit') this.healing.wound(targetId, time);
+      // A teammate's Thornmail is credited for every hit, abilities included.
+      else if (this.woundHolders.get(targetId) === 'reflect' && targetId !== this.owner) this.healing.wound(sourceId, time);
+    }
+  }
+  // An incoming hit that is a basic attack, or an effect riding on one.
+  isBasicAttack(event) {
+    if (event.candidateSlot >= FIRST_ATTACK_SLOT && event.candidateSlot <= LAST_ATTACK_SLOT) return true;
+    const id = event.candidateSourceNetId;
+    const model = this.heroes.get(id);
+    if (!model) return false;
+    let cached = this.attackHashes.get(id);
+    if (cached?.model !== model) this.attackHashes.set(id, cached = { model, hashes: basicAttackHashes(model) });
+    return cached.hashes.has(event.candidateHash);
   }
   // Champion object IDs to teams, from the roster or from spectator stat blocks.
   setTeamIds(teams) {
@@ -267,6 +324,7 @@ export class DamageLive {
     if (takedown === 'finalHit') row.finalHits += amount;
     else for (const type of ['physical', 'magic', 'true']) row[type] += schools[type];
     this.takedowns.set(key, row);
+    this.noteWounds(time);
   }
   readDeathRecap(type, fields, time) {
     // A recap and its local hero update can arrive in separate datagrams
@@ -331,6 +389,7 @@ export class DamageLive {
       this.rosterTeams = rosterTeams;
       this.refreshTeams();
     }
+    this.refreshWoundHolders();
   }
   poll({ final = false } = {}) {
     if (!this.wire) return;
@@ -372,7 +431,7 @@ export class DamageLive {
         const added = this.tracker.add({ id: event.id, time: Math.max(this.tracker.lastTime, time), amount: event.candidateAmount,
           packetTime: event.time, incoming, sourceId: String(event.candidateSourceNetId), schools: event.schools,
           targetKind: 'unclassified', targetId: event.candidateTargetNetId,
-          ability: incoming ? null : sourceKey(event) });
+          ability: incoming ? null : sourceKey(event), ...(incoming && this.isBasicAttack(event) && { attack: true }) });
         if (added && !incoming) {
           this.penetration.recordHit({ targetId: event.candidateTargetNetId, schools: event.schools, extraAmount: event.extraAmount });
         }
@@ -408,9 +467,11 @@ export class DamageLive {
       const side = player.team === me.team ? 'ally' : 'enemy';
       const you = player === me;
       const name = player.championName.slice(0, 40);
-      const wounds = items.find((entry) => isAntiHealItem(entry?.itemID, this.antiHealItems));
+      const woundItems = items.filter((entry) => isAntiHealItem(entry?.itemID, this.antiHealItems));
+      const wounds = woundItems[0];
       if (wounds) {
-        holders.push({ name, item: String(wounds.displayName || `Item ${wounds.itemID}`).slice(0, 80), side, you });
+        const reflect = woundItems.every((entry) => REFLECT_WOUND_ITEMS.has(entry.itemID >= 100000 ? entry.itemID % 10000 : entry.itemID));
+        holders.push({ name, item: String(wounds.displayName || `Item ${wounds.itemID}`).slice(0, 80), side, you, reflect });
       }
       const antiShield = items.find((entry) => isAntiShieldItem(entry?.itemID, this.antiShieldItems));
       if (antiShield) {
@@ -480,12 +541,13 @@ export class DamageLive {
       const kind = party.kind === 'dummy' ? 'dummy' : 'other';
       let row = grouped.get(kind);
       if (!row) {
-        row = { id: kind, kind, amount: 0, hits: 0, types: Object.fromEntries(Object.keys(party.types).map((type) => [type, 0])),
+        row = { id: kind, kind, amount: 0, hits: 0, attack: 0, types: Object.fromEntries(Object.keys(party.types).map((type) => [type, 0])),
           name: kind === 'dummy' ? 'Practice dummies' : this.heroesKnown ? 'Minions, turrets & monsters' : unknownName };
         grouped.set(kind, row);
       }
       row.amount += party.amount;
       row.hits += party.hits;
+      row.attack += party.attack || 0;
       for (const [type, value] of Object.entries(party.types)) row.types[type] += value;
     }
     return [...named, ...grouped.values()];
@@ -503,9 +565,23 @@ export class DamageLive {
   snapshot(target = 'all') {
     const view = this.meterSnapshot(target);
     const healing = this.healingSnapshot(view.incoming?.total);
+    const enemyHealing = healing?.players?.length
+      ? new Map(healing.players
+          .filter((player) => player.side === 'enemy')
+          .map((player) => [player.name, {
+            total: player.total,
+            received: player.received,
+            taken: player.taken,
+            combatTotal: player.combatTotal,
+            combatReceived: player.combatReceived,
+            combatTaken: player.combatTaken
+          }]))
+      : null;
     const penetration = this.penetrationSnapshot({
       antiHealRecommended: !!healing?.antiHeal?.recommended,
-      antiShieldRecommended: !!healing?.antiShield?.recommended
+      antiShieldRecommended: !!healing?.antiShield?.recommended,
+      antiShieldForTeammate: !!healing?.antiShield?.forTeammate,
+      enemyHealing
     });
     return { ...view, ...(healing && { healing }), ...(penetration && { penetration }) };
   }
@@ -548,11 +624,19 @@ export class DamageLive {
       gaps: this.clockLoss || this.teamLiveLoss > 0 || (this.wire?.stats.missing || 0) > 0 || (this.wire?.stats.fragmentLoss || 0) > 0,
       antiHeal: antiHealAdvice(players, this.antiHealHolders),
       antiShield: antiShieldAdvice(players, this.antiShieldHolders, {
-        aram: this.isAram, localPhysicalShare, localMelee: this.penetration.localMelee
+        aram: this.isAram,
+        localPhysicalShare,
+        localMelee: this.penetration.localMelee,
+        localCritBuilder: this.penetration.localCritBuilder
       }) };
   }
   // Live enemy resistances and penetration value for the local player's damage split.
-  penetrationSnapshot({ antiHealRecommended = false, antiShieldRecommended = false } = {}) {
+  penetrationSnapshot({
+    antiHealRecommended = false,
+    antiShieldRecommended = false,
+    antiShieldForTeammate = false,
+    enemyHealing = null
+  } = {}) {
     if (this.protocolError || this.ownerConflict || !this.owner) return null;
     const myTeam = this.teamLive.teams.get(this.owner);
     if (!myTeam) return null;
@@ -564,7 +648,14 @@ export class DamageLive {
       enemies.push({ id, name: this.rosterNames.get(model) || model });
     }
     if (!enemies.length) return null;
-    const snap = this.penetration.snapshot({ enemies, gameTime: this.lastGameTime, antiHealRecommended, antiShieldRecommended });
+    const snap = this.penetration.snapshot({
+      enemies,
+      gameTime: this.lastGameTime,
+      antiHealRecommended,
+      antiShieldRecommended,
+      antiShieldForTeammate,
+      enemyHealing
+    });
     if (!snap) return null;
     return { ...snap,
       gaps: this.clockLoss || this.teamLiveLoss > 0 || (this.wire?.stats.missing || 0) > 0 || (this.wire?.stats.fragmentLoss || 0) > 0 };

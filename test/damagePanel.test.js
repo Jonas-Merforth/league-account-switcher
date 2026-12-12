@@ -45,7 +45,8 @@ test('default Damage tab card order matches index.html', () => {
     'damageHealing',
     'damagePen',
     'damageTaken',
-    'damageDealt'
+    'damageDealt',
+    'damageRank'
   ]);
   assert.deepEqual(htmlOrder, CARD_IDS);
 });

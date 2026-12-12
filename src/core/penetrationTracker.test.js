@@ -7,6 +7,9 @@ import {
   currentPenSplit,
   damageMultiplier,
   effectiveResist,
+  estimatedBaseHealth,
+  giantSlayerBonus,
+  grievousWoundsMultiplier,
   normalizeLivePercentPen,
   penGain,
   penItemCatalog
@@ -65,6 +68,7 @@ test('reads Bank 2 Armor/MR, Bank 3 bonus resists, and Bank 5 health/shields fro
   assert.equal(updates.length, 1);
   assert.equal(updates[0].id, id);
   assert.equal(updates[0].health, 1500);
+  assert.equal(updates[0].maxHealth, 3000);
   assert.equal(updates[0].shield, 400);
   assert.equal(updates[0].magicShield, 600);
   assert.equal(updates[0].armor, 250);
@@ -103,12 +107,20 @@ test('normalizes Riot Live Client percent penetration multipliers and computes e
 
 test('parses current-patch pen stats and item IDs from LCU items.json', () => {
   const catalog = penItemCatalog([
-    { id: 3036, description: '<stats>+35 AD<br>+40% Armor Penetration</stats>' },
+    { id: 3036, description: '<stats>+35 AD<br>+40% Armor Penetration</stats><passive>Giant Slayer</passive> Deal up to 15% bonus damage based on 1,500 bonus health.' },
+    { id: 3033, description: '<stats>+35 AD<br>+30% Armor Penetration</stats>' },
     { id: 3135, description: '<stats>+95 AP<br>+40% Magic Penetration</stats>' },
+    { id: 3084, description: '<stats><attention>900</attention> Health<br><attention>100%</attention> Base Health Regen</stats>' },
+    { id: 3065, description: '<stats>+400 Health<br>+100% Base Health Regen</stats>' },
     { id: 9999, description: '<stats>+30% Armor Penetration</stats>' },
     { id: 9998, description: '<stats>+15% Magic Penetration</stats>' }
   ]);
   assert.equal(catalog.physicalPercent, 0.40);
+  assert.equal(catalog.mortalPercent, 0.30);
+  assert.equal(catalog.giantSlayerMax, 0.15);
+  assert.equal(catalog.giantSlayerMaxHp, 1500);
+  assert.equal(catalog.itemHealth[3084], 900);
+  assert.equal(catalog.itemHealth[3065], 400);
   assert.equal(catalog.physicalPercentLabel, '40% Armor Pen');
   assert.equal(catalog.magicPercent, 0.40);
   assert.ok(catalog.physicalCompletedIds.includes(9999));
@@ -264,7 +276,8 @@ test('keeps single-item owned wording and splits % pen vs Lethality/flat pen whe
   assert.ok(Math.abs((jinx.currentPctBonusDmg + jinx.currentFlatBonusDmg) - jinx.currentBonusDmg) < 1e-6);
   assert.ok(Math.abs((ornn.currentPctBonusDmg + ornn.currentFlatBonusDmg) - ornn.currentBonusDmg) < 1e-6);
 
-  // Black Cleaver (0% static pen) + 36 Lethality credits both rather than attributing Lethality to Cleaver alone.
+  // Black Cleaver lowers the target's Armor instead of adding % Armor Pen, so owning it
+  // neither counts as a finished % pen item nor hides the % pen advice.
   const cleaver = new PenetrationTracker();
   cleaver.resist({ id: 1, armor: 100, mr: 45 });
   cleaver.sample({
@@ -276,6 +289,226 @@ test('keeps single-item owned wording and splits % pen vs Lethality/flat pen whe
   });
   cleaver.recordHit({ targetId: 1, schools: { physical: 1500, magic: 0, true: 0 }, extraAmount: 960 });
   const cleaverSnap = cleaver.snapshot({ enemies: [{ id: 1, name: 'Jinx' }], gameTime: 1400 });
-  assert.equal(cleaverSnap.currentPen.physical.hasMultipleSources, true);
-  assert.match(cleaverSnap.advice.text, /^36 Lethality \+ Black Cleaver adds \+/);
+  assert.equal(cleaverSnap.currentPen.physical.hasCompleted, false);
+  assert.equal(cleaverSnap.advice.kind, 'percent-pen');
+  assert.match(cleaverSnap.advice.title, /% Armor Pen recommended/);
+  assert.doesNotMatch(cleaverSnap.advice.text, /Black Cleaver/);
+});
+
+test('factors Giant Slayer, Infinity Edge timing, Lethality crossover, and LDR vs Mortal Reminder', () => {
+  // Giant Slayer scales linearly 0 -> 15% up to 1,500 bonus HP.
+  assert.equal(giantSlayerBonus(0), 0);
+  assert.ok(Math.abs(giantSlayerBonus(750) - 0.075) < 1e-9);
+  assert.equal(giantSlayerBonus(2500), 0.15);
+  assert.ok(estimatedBaseHealth(14) > 1800 && estimatedBaseHealth(14) < 1950);
+  assert.ok(grievousWoundsMultiplier(0.35) > 1.15 && grievousWoundsMultiplier(0.35) < 1.17);
+
+  // 1) Crit ADC WITHOUT Infinity Edge vs ~100 Armor, 0 bonus HP squishies:
+  //    35% Armor Pen gives +21.2%, which does NOT beat IE (needs >= 28% combined LDR gain).
+  const preIe = new PenetrationTracker();
+  const adcData = (items, extraStats = {}) => ({
+    activePlayer: {
+      riotId: 'Me#1',
+      championStats: {
+        attackDamage: 200, abilityPower: 0, attackRange: 550, critChance: 0.50,
+        armorPenetrationPercent: 1.0, physicalLethality: 0,
+        ...extraStats
+      }
+    },
+    allPlayers: [
+      { riotId: 'Me#1', team: 'ORDER', items },
+      { championName: 'Jinx', team: 'CHAOS', level: 14, items: [] },
+      { championName: 'Lux', team: 'CHAOS', level: 14, items: [] }
+    ]
+  });
+  preIe.sample(adcData([]));
+  preIe.resist({ id: 1, armor: 100, mr: 45, maxHealth: 1850 });
+  preIe.resist({ id: 2, armor: 100, mr: 45, maxHealth: 1850 });
+  preIe.recordHit({ targetId: 1, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 2000 });
+  preIe.recordHit({ targetId: 2, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 2000 });
+  const enemies = [{ id: 1, name: 'Jinx' }, { id: 2, name: 'Lux' }];
+  const preIeSquishy = preIe.snapshot({ enemies, gameTime: 1200 });
+  assert.equal(preIeSquishy.localBuild.isCritBuilder, true);
+  assert.equal(preIeSquishy.localBuild.hasInfinityEdge, false);
+  assert.equal(preIeSquishy.advice, null);
+
+  // Buying Infinity Edge lowers the LDR bar to >= 18% -> now recommends % Pen!
+  preIe.sample(adcData([{ itemID: 3031, displayName: 'Infinity Edge' }]));
+  const postIe = preIe.snapshot({ enemies, gameTime: 1200 });
+  assert.equal(postIe.localBuild.hasInfinityEdge, true);
+  assert.equal(postIe.advice.kind, 'percent-pen');
+
+  // Even WITHOUT IE, heavy bonus HP (+1,200 HP -> +12% Giant Slayer) pushes combined
+  // LDR gain to ~35.7% (>= 28%), beating IE and recommending LDR early!
+  preIe.sample(adcData([]));
+  preIe.resist({ id: 1, armor: 100, mr: 45, maxHealth: 3100 });
+  preIe.resist({ id: 2, armor: 100, mr: 45, maxHealth: 3100 });
+  const preIeHp = preIe.snapshot({ enemies, gameTime: 1200 });
+  assert.equal(preIeHp.advice.kind, 'percent-pen');
+  assert.match(preIeHp.advice.title, /LDR/);
+  assert.match(preIeHp.advice.text, /Giant Slayer/);
+
+  // 2) LDR vs Mortal Reminder on a tanky team with 1 bruiser healer:
+  //    Aatrox (+1,000 bonus HP, 35% healed) + Sejuani (+1,600 bonus HP, 0% healed) -> LDR wins!
+  const vsMortal = new PenetrationTracker();
+  vsMortal.sample({
+    activePlayer: {
+      riotId: 'Me#1',
+      championStats: { attackDamage: 260, abilityPower: 0, attackRange: 550, critChance: 0.75, armorPenetrationPercent: 1.0 }
+    },
+    allPlayers: [
+      { riotId: 'Me#1', team: 'ORDER', items: [{ itemID: 3031, displayName: 'Infinity Edge' }] },
+      { championName: 'Aatrox', team: 'CHAOS', level: 14, items: [] },
+      { championName: 'Sejuani', team: 'CHAOS', level: 14, items: [] }
+    ]
+  });
+  vsMortal.resist({ id: 1, armor: 150, mr: 60, bonusHealth: 1000 });
+  vsMortal.resist({ id: 2, armor: 210, mr: 90, bonusHealth: 1600 });
+  vsMortal.recordHit({ targetId: 1, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 3000 });
+  vsMortal.recordHit({ targetId: 2, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 4200 });
+  const tankTeam = [{ id: 1, name: 'Aatrox' }, { id: 2, name: 'Sejuani' }];
+  const ldrWins = vsMortal.snapshot({
+    enemies: tankTeam,
+    gameTime: 1400,
+    antiHealRecommended: true,
+    enemyHealing: {
+      Aatrox: { received: 5250, taken: 15000, total: 5250 },
+      Sejuani: { received: 500, taken: 20000, total: 500 }
+    }
+  });
+  assert.equal(ldrWins.ldrVsMortal.ldrBeatsMortal, true);
+  assert.equal(ldrWins.advice.kind, 'ldr-over-mortal');
+  assert.match(ldrWins.advice.title, /LDR recommended/);
+
+  // When enemies are lower bonus HP and heavily healed (e.g. Soraka healing both), Mortal wins!
+  vsMortal.resist({ id: 1, armor: 110, mr: 50, bonusHealth: 300 });
+  vsMortal.resist({ id: 2, armor: 100, mr: 50, bonusHealth: 200 });
+  const mortalWins = vsMortal.snapshot({
+    enemies: tankTeam,
+    gameTime: 1400,
+    antiHealRecommended: true,
+    enemyHealing: {
+      Aatrox: { received: 6000, taken: 15000, total: 6000 },
+      Sejuani: { received: 5000, taken: 15000, total: 1000 }
+    }
+  });
+  assert.equal(mortalWins.ldrVsMortal.ldrBeatsMortal, false);
+  assert.equal(mortalWins.advice.kind, 'mortal-reminder');
+  // Mortal Reminder is quoted with its own 30% Armor Pen and gain, without LDR's Giant Slayer.
+  assert.match(mortalWins.advice.text, /^Mortal Reminder’s 30% Armor Pen adds \+/);
+  assert.doesNotMatch(mortalWins.advice.text, /35%|Giant Slayer\)?\.$|, \+\d+% Giant Slayer/);
+  const mortalGain = mortalWins.schools.physical.mortalPenGain;
+  assert.ok(mortalGain > 0 && mortalGain < mortalWins.schools.physical.pctPenGain);
+
+  // Without crit, Giant Slayer never makes LDR the pick over Mortal Reminder.
+  vsMortal.resist({ id: 1, armor: 150, mr: 60, bonusHealth: 1000 });
+  vsMortal.resist({ id: 2, armor: 210, mr: 90, bonusHealth: 1600 });
+  vsMortal.sample({
+    activePlayer: {
+      riotId: 'Me#1',
+      championStats: { attackDamage: 260, abilityPower: 0, attackRange: 175, critChance: 0, armorPenetrationPercent: 1.0 }
+    },
+    allPlayers: [
+      { riotId: 'Me#1', team: 'ORDER', items: [] },
+      { championName: 'Aatrox', team: 'CHAOS', level: 14, items: [] },
+      { championName: 'Sejuani', team: 'CHAOS', level: 14, items: [] }
+    ]
+  });
+  const bruiser = vsMortal.snapshot({
+    enemies: tankTeam,
+    gameTime: 1400,
+    antiHealRecommended: true,
+    enemyHealing: {
+      Aatrox: { received: 5250, taken: 15000, total: 5250 },
+      Sejuani: { received: 500, taken: 20000, total: 500 }
+    }
+  });
+  assert.equal(bruiser.localBuild.isCritBuilder, false);
+  assert.equal(bruiser.ldrVsMortal.ldrBeatsMortal, true);
+  assert.equal(bruiser.advice.kind, 'mortal-reminder');
+
+  // 3) Lethality assassin at 65 Armor with 18 Lethality already: % Pen (+18.3%) beats another +18 Lethality (+14.0%).
+  const assassin = new PenetrationTracker();
+  assassin.sample({
+    activePlayer: {
+      riotId: 'Me#1',
+      championStats: { attackDamage: 240, abilityPower: 0, attackRange: 175, armorPenetrationPercent: 1.0, physicalLethality: 18 }
+    },
+    allPlayers: [{ riotId: 'Me#1', team: 'ORDER', items: [] }]
+  });
+  assassin.resist({ id: 1, armor: 65, mr: 45 });
+  assassin.resist({ id: 2, armor: 65, mr: 45 });
+  assassin.recordHit({ targetId: 1, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 1300 });
+  assassin.recordHit({ targetId: 2, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 1300 });
+  const assassinSnap = assassin.snapshot({ enemies: [{ id: 1, name: 'Lux' }, { id: 2, name: 'Jinx' }], gameTime: 1100 });
+  assert.equal(assassinSnap.advice.kind, 'percent-pen');
+
+  // 4) Owning Last Whisper component + unhit 597 Armor Malphite still guides finishing LDR
+  //    even when lane damage was mostly on botlane squishies, and ignores out-of-combat jungle heals.
+  const lwMalph = new PenetrationTracker();
+  lwMalph.sample({
+    activePlayer: {
+      riotId: 'Me#1',
+      championStats: {
+        attackDamage: 250, abilityPower: 0, attackRange: 600, critChance: 0.75,
+        armorPenetrationPercent: 0.82, physicalLethality: 0
+      }
+    },
+    allPlayers: [
+      { riotId: 'Me#1', team: 'ORDER', items: [{ itemID: 3031, displayName: 'Infinity Edge' }, { itemID: 3035, displayName: 'Last Whisper' }] },
+      { championName: 'Malphite', team: 'CHAOS', level: 15, items: [] },
+      { championName: 'Diana', team: 'CHAOS', level: 15, items: [] },
+      { championName: 'Twitch', team: 'CHAOS', level: 14, items: [] },
+      { championName: 'Lulu', team: 'CHAOS', level: 13, items: [] }
+    ]
+  });
+  lwMalph.resist({ id: 1, armor: 597, mr: 108, bonusHealth: 1285 });
+  lwMalph.resist({ id: 2, armor: 124, mr: 65, bonusHealth: 848 });
+  lwMalph.resist({ id: 3, armor: 74, mr: 47, bonusHealth: 73 });
+  lwMalph.resist({ id: 4, armor: 80, mr: 46, bonusHealth: 233 });
+  lwMalph.recordHit({ targetId: 1, schools: { physical: 400, magic: 0, true: 0 }, extraAmount: 1900 });
+  lwMalph.recordHit({ targetId: 2, schools: { physical: 980, magic: 0, true: 0 }, extraAmount: 1000 });
+  lwMalph.recordHit({ targetId: 3, schools: { physical: 7340, magic: 0, true: 0 }, extraAmount: 4400 });
+  lwMalph.recordHit({ targetId: 4, schools: { physical: 4907, magic: 0, true: 0 }, extraAmount: 3200 });
+  const lwSnap = lwMalph.snapshot({
+    enemies: [
+      { id: 1, name: 'Malphite' },
+      { id: 2, name: 'Diana' },
+      { id: 3, name: 'Twitch' },
+      { id: 4, name: 'Lulu' }
+    ],
+    gameTime: 1500,
+    antiHealRecommended: false,
+    enemyHealing: {
+      Diana: { total: 6863, received: 6863, taken: 16653, combatTotal: 2091, combatReceived: 2091, combatTaken: 14098 }
+    }
+  });
+  assert.equal(lwSnap.currentPen.physical.hasComponent, true);
+  assert.equal(lwSnap.advice.kind, 'percent-pen');
+  assert.match(lwSnap.advice.title, /Finish.*LDR/);
+  assert.match(lwSnap.advice.text, /Malphite/);
+
+  // 5) Hybrid Terminus sums both physical and magic bonus damage in the owned banner.
+  const terminus = new PenetrationTracker();
+  terminus.resist({ id: 1, armor: 150, mr: 100 });
+  terminus.sample({
+    activePlayer: {
+      riotId: 'Me#1',
+      championStats: { attackDamage: 200, abilityPower: 80, armorPenetrationPercent: 0.70, magicPenetrationPercent: 0.70 }
+    },
+    allPlayers: [{ riotId: 'Me#1', team: 'ORDER', items: [{ itemID: 3302, displayName: 'Terminus' }] }]
+  });
+  terminus.recordHit({ targetId: 1, schools: { physical: 3000, magic: 3000, true: 0 }, extraAmount: 5000 });
+  // Stacks decay out of combat (pen returns to 0%): banner still sums both schools cleanly.
+  terminus.sample({
+    activePlayer: {
+      riotId: 'Me#1',
+      championStats: { attackDamage: 200, abilityPower: 80, armorPenetrationPercent: 1.0, magicPenetrationPercent: 1.0 }
+    },
+    allPlayers: [{ riotId: 'Me#1', team: 'ORDER', items: [{ itemID: 3302, displayName: 'Terminus' }] }]
+  });
+  const termSnap = terminus.snapshot({ enemies: [{ id: 1, name: 'Blitzcrank' }], gameTime: 1800 });
+  assert.equal(termSnap.primarySchool, 'hybrid');
+  assert.equal(termSnap.advice.kind, 'owned');
+  assert.match(termSnap.advice.text, /Terminus.*physical.*magic/);
 });

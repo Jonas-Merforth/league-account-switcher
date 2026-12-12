@@ -13,6 +13,11 @@ const MAX_UNITS = 4096;
 const MIN_HIT_DAMAGE = 0.005;
 
 export const PEN_PCT_RECOMMENDED_GAIN = 0.20;
+export const PEN_PRE_IE_LDR_GAIN = 0.28;
+export const PEN_POST_IE_LDR_GAIN = 0.18;
+export const PEN_LETHALITY_PCT_MIN_GAIN = 0.18;
+export const PEN_LETHALITY_PCT_EDGE = 0.04;
+export const PEN_FLAT_PCT_MARGIN = 0.05;
 export const PEN_HYBRID_TOTAL_GAIN = 0.12;
 export const PEN_PCT_MIN_DAMAGE = 2500;
 export const PEN_FLAT_MIN_GAIN = 0.10;
@@ -20,24 +25,37 @@ export const PEN_FLAT_MIN_DAMAGE = 1500;
 export const PEN_FLAT_MAX_ARMOR = 85;
 export const PEN_FLAT_MAX_MR = 60;
 export const PEN_MELEE_MAX_RANGE = 300;
+export const PEN_HIT_WEIGHT_PRIOR = 0.35;
+export const PEN_FRONTLINE_TANK_GAIN = 0.35;
+export const GW_HEAL_REDUCTION = 0.40;
+export const GW_COMBAT_UPTIME = 0.75;
+export const LDR_OVER_MORTAL_MARGIN = 1.02;
 
 export const DEFAULT_PEN_CATALOG = Object.freeze({
   physicalPercent: 0.35,
+  mortalPercent: 0.30,
   physicalFlat: 18,
   magicPercent: 0.40,
   magicFlat: 15,
+  giantSlayerMax: 0.15,
+  giantSlayerMaxHp: 1500,
   physicalPercentLabel: '35% Armor Pen',
   physicalFlatLabel: '+18 Lethality',
   magicPercentLabel: '40% Magic Pen',
   magicFlatLabel: '+15 Magic Pen',
-  // Mortal Reminder, LDR, Black Cleaver, Terminus, Serylda's Grudge
-  physicalCompletedIds: Object.freeze([3033, 3036, 3071, 3302, 6694]),
+  // Mortal Reminder, LDR, Terminus, Serylda's Grudge. Black Cleaver is left
+  // out: it lowers the target's Armor, which the live Armor already shows, and
+  // it stacks with % Armor Pen.
+  physicalCompletedIds: Object.freeze([3033, 3036, 3302, 6694]),
   // Last Whisper
   physicalComponentIds: Object.freeze([3035]),
   // Void Staff, Cryptbloom, Terminus, Bloodletter's Curse
   magicCompletedIds: Object.freeze([3135, 3137, 3302, 8010]),
   // Blighting Jewel
-  magicComponentIds: Object.freeze([4630])
+  magicComponentIds: Object.freeze([4630]),
+  // Infinity Edge (base ID; mode variants share id % 10000)
+  infinityEdgeIds: Object.freeze([3031]),
+  itemHealth: Object.freeze({})
 });
 
 const baseItemId = (id) => (id >= 100000 ? id % 10000 : id);
@@ -112,20 +130,60 @@ export function combinePercentPen(currentPct, itemPct, { hasComponent = false, h
   return clamp01(1 - (1 - cur) * (1 - item));
 }
 
-// Parses current-patch pen item percentages and item IDs from LCU items.json.
+// Giant Slayer scales linearly up to maxBonus (15%) at maxBonusHp (1,500)
+// enemy bonus Health.
+export function giantSlayerBonus(
+  bonusHealth,
+  maxBonus = DEFAULT_PEN_CATALOG.giantSlayerMax,
+  maxBonusHp = DEFAULT_PEN_CATALOG.giantSlayerMaxHp
+) {
+  if (!Number.isFinite(bonusHealth) || bonusHealth <= 0 || !(maxBonus > 0) || !(maxBonusHp > 0)) return 0;
+  return Math.min(maxBonus, (bonusHealth / maxBonusHp) * maxBonus);
+}
+
+// Average League champion base Health at a given level, using Riot's stat
+// growth curve (used alongside Bank 5 maxHealth and visible HP items to
+// estimate enemy bonus Health for Giant Slayer).
+export function estimatedBaseHealth(level) {
+  if (!Number.isFinite(level) || level < 1) return null;
+  const clamped = Math.min(30, level);
+  return 610 + 105 * (clamped - 1) * (0.7025 + 0.0175 * (clamped - 1));
+}
+
+// Effective net-damage multiplier from Grievous Wounds against a target that
+// heals back `healedShare` of damage taken, discounted by in-combat GW uptime.
+export function grievousWoundsMultiplier(healedShare, uptime = GW_COMBAT_UPTIME, reduction = GW_HEAL_REDUCTION) {
+  if (!Number.isFinite(healedShare) || healedShare <= 0) return 1;
+  const h = Math.min(0.85, Math.max(0, healedShare));
+  const cut = Math.min(1, Math.max(0, reduction * uptime));
+  return (1 - (1 - cut) * h) / (1 - h);
+}
+
+// Parses current-patch pen item percentages, Giant Slayer scaling, flat HP, and
+// item IDs from LCU items.json.
 export function penItemCatalog(items) {
   if (!Array.isArray(items) || !items.length) return DEFAULT_PEN_CATALOG;
   let physicalPercent = DEFAULT_PEN_CATALOG.physicalPercent;
+  let mortalPercent = DEFAULT_PEN_CATALOG.mortalPercent;
   let magicPercent = DEFAULT_PEN_CATALOG.magicPercent;
+  let giantSlayerMax = DEFAULT_PEN_CATALOG.giantSlayerMax;
+  let giantSlayerMaxHp = DEFAULT_PEN_CATALOG.giantSlayerMaxHp;
   const physCompleted = new Set(DEFAULT_PEN_CATALOG.physicalCompletedIds);
   const physComponents = new Set(DEFAULT_PEN_CATALOG.physicalComponentIds);
   const magicCompleted = new Set(DEFAULT_PEN_CATALOG.magicCompletedIds);
   const magicComponents = new Set(DEFAULT_PEN_CATALOG.magicComponentIds);
+  const itemHealth = {};
 
   for (const item of items) {
     const id = Number(item?.id);
     if (!Number.isSafeInteger(id) || id <= 0 || typeof item.description !== 'string') continue;
     const base = baseItemId(id);
+    const statsBlock = /<stats>([\s\S]*?)<\/stats>/i.exec(item.description)?.[1] || item.description;
+    const hpMatch = /(?:\+\s*|<attention>\s*)(\d{2,4})(?:\s*<\/attention>)?\s*Health(?!\s*Regen)\b/i.exec(statsBlock);
+    if (hpMatch) {
+      const hp = Number(hpMatch[1]);
+      if (hp >= 50 && hp <= 3000) itemHealth[id] = hp;
+    }
     const text = stripHtml(item.description);
     const physMatch = /(\d{1,2})%\s*Armor Penetration/i.exec(text);
     if (physMatch) {
@@ -133,8 +191,21 @@ export function penItemCatalog(items) {
       if (pct >= 0.25 && pct <= 0.60) {
         physCompleted.add(id);
         if (base === 3036 && id === 3036) physicalPercent = pct;
+        if (base === 3033 && id === 3033) mortalPercent = pct;
       } else if (pct >= 0.08 && pct < 0.25) {
         physComponents.add(id);
+      }
+    }
+    if (base === 3036 && id === 3036 && /giant slayer|bonus health/i.test(text)) {
+      const pctBonus = /up to\s*(\d{1,2})%/i.exec(text);
+      const hpCap = /(\d[\d,]*)\s*(?:more\s*)?bonus health/i.exec(text);
+      if (pctBonus) {
+        const parsed = Number(pctBonus[1]) / 100;
+        if (parsed > 0 && parsed <= 0.5) giantSlayerMax = parsed;
+      }
+      if (hpCap) {
+        const parsed = Number(hpCap[1].replaceAll(',', ''));
+        if (parsed >= 500 && parsed <= 5000) giantSlayerMaxHp = parsed;
       }
     }
     const magicMatch = /(\d{1,2})%\s*Magic Penetration/i.exec(text);
@@ -151,9 +222,12 @@ export function penItemCatalog(items) {
 
   return {
     physicalPercent,
+    mortalPercent,
     physicalFlat: DEFAULT_PEN_CATALOG.physicalFlat,
     magicPercent,
     magicFlat: DEFAULT_PEN_CATALOG.magicFlat,
+    giantSlayerMax,
+    giantSlayerMaxHp,
     physicalPercentLabel: `${Math.round(physicalPercent * 100)}% Armor Pen`,
     physicalFlatLabel: `+${DEFAULT_PEN_CATALOG.physicalFlat} Lethality`,
     magicPercentLabel: `${Math.round(magicPercent * 100)}% Magic Pen`,
@@ -161,7 +235,9 @@ export function penItemCatalog(items) {
     physicalCompletedIds: [...physCompleted],
     physicalComponentIds: [...physComponents],
     magicCompletedIds: [...magicCompleted],
-    magicComponentIds: [...magicComponents]
+    magicComponentIds: [...magicComponents],
+    infinityEdgeIds: DEFAULT_PEN_CATALOG.infinityEdgeIds,
+    itemHealth
   };
 }
 
@@ -187,9 +263,12 @@ export function penetrationAdvice({
   benchmarks,
   schools,
   enemies,
+  localBuild = null,
+  ldrVsMortal = null,
   gameTime = null,
   antiHealRecommended = false,
-  antiShieldRecommended = false
+  antiShieldRecommended = false,
+  antiShieldForTeammate = false
 }) {
   const seenEnemies = enemies.filter((enemy) => enemy.armor !== null || enemy.mr !== null);
   if (!seenEnemies.length) return null;
@@ -211,12 +290,41 @@ export function penetrationAdvice({
   const share = schoolShares[school] || 0;
   const resistName = school === 'physical' ? 'Armor' : 'MR';
   const schoolName = school === 'physical' ? 'physical' : 'magic';
+  const isCritBuilder = school === 'physical' && !!localBuild?.isCritBuilder;
+  const hasInfinityEdge = !!localBuild?.hasInfinityEdge;
+  const avgGiantSlayer = school === 'physical' ? (stats.avgGiantSlayer || 0) : 0;
+  const ldrGain = school === 'physical' && Number.isFinite(stats.ldrGain) ? stats.ldrGain : stats.pctPenGain;
   const pctItemExamples = school === 'physical'
-    ? (primarySchool === 'hybrid' ? 'LDR / Terminus / Black Cleaver' : 'LDR / Serylda’s / Black Cleaver')
+    ? (primarySchool === 'hybrid' ? 'LDR / Terminus' : 'LDR / Serylda’s')
     : (primarySchool === 'hybrid' ? 'Void Staff / Cryptbloom / Terminus' : 'Void Staff / Cryptbloom');
 
   // 1) Already own a completed % pen item: show live value instead of nagging.
   if (cur.hasCompleted) {
+    const otherSchool = school === 'physical' ? 'magic' : 'physical';
+    const otherCur = currentPen[otherSchool];
+    const otherStats = schools[otherSchool];
+    const sharedHybridItem = primarySchool === 'hybrid' &&
+      otherCur?.hasCompleted &&
+      cur.itemName &&
+      cur.itemName === otherCur.itemName;
+    if (sharedHybridItem) {
+      const physBonus = schools.physical.currentBonusDmg || 0;
+      const magicBonus = schools.magic.currentBonusDmg || 0;
+      const totalBonus = physBonus + magicBonus;
+      const parts = [];
+      if (stats.currentBoost >= 0.01) parts.push(`adds +${formatPct(stats.currentBoost)} ${schoolName} dmg right now`);
+      if (otherStats.currentBoost >= 0.01) parts.push(`+${formatPct(otherStats.currentBoost)} ${otherSchool} right now`);
+      if (totalBonus >= 100) {
+        const splitNote = physBonus >= 50 && magicBonus >= 50
+          ? ` (+${formatWhole(physBonus)} physical · +${formatWhole(magicBonus)} magic)` : '';
+        parts.push(`+${formatWhole(totalBonus)} bonus dmg so far${splitNote}`);
+      }
+      const detail = parts.length
+        ? `${cur.itemName} ${parts.join(' · ')}.`
+        : `${cur.itemName} equipped (stacks in combat).`;
+      return { tone: 'ok', kind: 'owned', school, title: 'Your penetration', text: detail };
+    }
+
     const flatUnit = school === 'physical' ? 'Lethality' : 'flat Magic Pen';
     const penName = school === 'physical' ? 'Armor Pen' : 'Magic Pen';
     const hasFlat = cur.flat >= 1;
@@ -234,6 +342,7 @@ export function penetrationAdvice({
     }
     const parts = [];
     if (stats.currentBoost >= 0.01) parts.push(`adds +${formatPct(stats.currentBoost)} ${schoolName} dmg right now`);
+    if (cur.hasGiantSlayer && avgGiantSlayer >= 0.02) parts.push(`+${formatPct(avgGiantSlayer)} Giant Slayer`);
     if (stats.currentBonusDmg >= 100) parts.push(`+${formatWhole(stats.currentBonusDmg)} bonus dmg so far`);
     const detail = parts.length
       ? `${ownedLabel} ${parts.join(' · ')}.`
@@ -242,31 +351,117 @@ export function penetrationAdvice({
   }
 
   const enoughDamage = stats.dealt >= PEN_PCT_MIN_DAMAGE || (Number.isFinite(gameTime) && gameTime >= 720 && stats.dealt >= 1000);
-  const pctThresholdMet = stats.pctPenGain >= PEN_PCT_RECOMMENDED_GAIN &&
-    (primarySchool !== 'hybrid' || stats.pctPenGain * share >= PEN_HYBRID_TOTAL_GAIN);
+  // Opportunity-cost-aware % Pen threshold:
+  // - When holding a % pen component (Last Whisper / Blighting Jewel), evaluate
+  //   against the full completed item gain so we still guide finishing it.
+  // - Crit builders without IE need combined LDR gain (35% pen × Giant Slayer)
+  //   >= 28% to beat Infinity Edge; once IE is owned, >= 18% beats Zeal/AD items.
+  // - Lethality builders trigger earlier (~18%) once % Pen beats another +18
+  //   Lethality item by at least 4%.
+  // - Mages and others use 20% (aligns with Void Staff vs Shadowflame / gold-adj Rabadon's).
+  // - If an unhit frontline tank stacks massive resists (full gain >= 35%) and
+  //   the unweighted team average clears the bar, don't let lane poke hide them.
+  const fullPctGain = Number.isFinite(stats.fullPctPenGain) ? stats.fullPctPenGain : stats.pctPenGain;
+  const fullLdrGain = school === 'physical' && Number.isFinite(stats.fullLdrGain) ? stats.fullLdrGain : ldrGain;
+  const unweightedFullGain = isCritBuilder
+    ? (Number.isFinite(stats.unweightedFullLdrGain) ? stats.unweightedFullLdrGain : fullLdrGain)
+    : (Number.isFinite(stats.unweightedFullPctPenGain) ? stats.unweightedFullPctPenGain : fullPctGain);
+  const topFullEnemyGain = enemies.reduce((best, enemy) => {
+    const val = isCritBuilder
+      ? (enemy.physical?.fullLdrGain ?? enemy.physical?.ldrGain ?? 0)
+      : (enemy[school]?.fullPctPenGain ?? enemy[school]?.pctPenGain ?? 0);
+    return val > best ? val : best;
+  }, 0);
 
-  // 2) % Pen recommended
+  let decisionGain = cur.hasComponent ? fullPctGain : stats.pctPenGain;
+  let requiredGain = PEN_PCT_RECOMMENDED_GAIN;
+  let pctThresholdMet;
+  if (isCritBuilder) {
+    decisionGain = cur.hasComponent ? fullLdrGain : ldrGain;
+    requiredGain = hasInfinityEdge ? PEN_POST_IE_LDR_GAIN : PEN_PRE_IE_LDR_GAIN;
+    pctThresholdMet = decisionGain >= requiredGain;
+  } else if (school === 'physical' && cur.flat >= 10) {
+    pctThresholdMet = decisionGain >= PEN_PCT_RECOMMENDED_GAIN ||
+      (decisionGain >= PEN_LETHALITY_PCT_MIN_GAIN && decisionGain >= stats.flatPenGain + PEN_LETHALITY_PCT_EDGE);
+  } else {
+    pctThresholdMet = decisionGain >= PEN_PCT_RECOMMENDED_GAIN;
+  }
+  if (!pctThresholdMet && topFullEnemyGain >= PEN_FRONTLINE_TANK_GAIN && unweightedFullGain >= requiredGain) {
+    pctThresholdMet = true;
+  }
+  const effectivePctGain = Math.max(decisionGain, topFullEnemyGain >= PEN_FRONTLINE_TANK_GAIN ? unweightedFullGain : 0);
+  if (primarySchool === 'hybrid' && effectivePctGain * share < PEN_HYBRID_TOTAL_GAIN) {
+    pctThresholdMet = false;
+  }
+
+  // 2) % Pen recommended (or finish pen component)
   if (enoughDamage && pctThresholdMet) {
+    const finishing = !!cur.hasComponent;
+    const enemyGain = (enemy) => (isCritBuilder && Number.isFinite(enemy.physical?.ldrGain)
+      ? enemy.physical.ldrGain : enemy[school].pctPenGain);
     const topTarget = [...enemies]
-      .filter((enemy) => enemy[school].pctPenGain > 0 && (school === 'physical' ? enemy.armor : enemy.mr) !== null)
-      .sort((a, b) => b[school].pctPenGain - a[school].pctPenGain)[0];
+      .filter((enemy) => enemyGain(enemy) > 0 && (school === 'physical' ? enemy.armor : enemy.mr) !== null)
+      .sort((a, b) => enemyGain(b) - enemyGain(a))[0];
     const topRes = topTarget ? Math.round(school === 'physical' ? topTarget.armor : topTarget.mr) : null;
+    const topGs = isCritBuilder && topTarget?.giantSlayer >= 0.02
+      ? `, +${formatPct(topTarget.giantSlayer)} Giant Slayer` : '';
     const topClause = topTarget && topRes != null
-      ? `up to +${formatPct(topTarget[school].pctPenGain)} vs ${topTarget.name}, ${topRes} ${resistName}` : '';
+      ? `up to +${formatPct(enemyGain(topTarget))}${finishing ? ' more' : ''} vs ${topTarget.name}, ${topRes} ${resistName}${topGs}` : '';
     const hybridClause = primarySchool === 'hybrid'
-      ? `~+${formatPct(stats.pctPenGain * share)} total across your ${formatPct(share)} ${schoolName} split` : '';
+      ? `~+${formatPct(effectivePctGain * share)} total across your ${formatPct(share)} ${schoolName} split` : '';
     const detailNote = [hybridClause, topClause].filter(Boolean).join('; ');
     const paren = detailNote ? ` (${detailNote})` : '';
     const topParen = topClause ? ` (${topClause})` : '';
-    const hybridParen = hybridClause ? ` (${hybridClause})` : '';
 
     if (school === 'physical' && antiHealRecommended) {
+      // Giant Slayer only tips the scale toward LDR for crit builds.
+      if (isCritBuilder && ldrVsMortal?.ldrBeatsMortal && avgGiantSlayer >= 0.02) {
+        return {
+          tone: 'warn',
+          kind: 'ldr-over-mortal',
+          school,
+          title: finishing ? 'Finish LDR (let ally buy anti-heal)' : 'LDR recommended (let ally buy anti-heal)',
+          text: finishing
+            ? `Finishing LDR adds +${formatPct(ldrGain)} more physical dmg (+${formatPct(fullLdrGain)} total with ${bench.percentLabel} + ${formatPct(avgGiantSlayer)} Giant Slayer), beating Mortal Reminder by ~${formatPct(ldrVsMortal.ldrEdge)} — ask an ally for an 800g Wounds item${topParen}.`
+            : `LDR adds +${formatPct(ldrGain)} physical dmg (${bench.percentLabel} + ${formatPct(avgGiantSlayer)} Giant Slayer), beating Mortal Reminder by ~${formatPct(ldrVsMortal.ldrEdge)} even with enemy healing — ask an ally for an 800g Wounds item${topParen}.`
+        };
+      }
+      // Mortal Reminder has its own Armor Pen and no Giant Slayer, so its numbers
+      // are worked out separately from LDR's.
+      const mortalNote = isCritBuilder && avgGiantSlayer >= 0.02
+        ? ` (beats LDR’s +${formatPct(avgGiantSlayer)} Giant Slayer vs their healing)` : '';
+      const mortalLabel = `${formatPct(bench.mortalPercent)} Armor Pen`;
+      const mortalGain = Number.isFinite(stats.mortalPenGain) ? stats.mortalPenGain : stats.pctPenGain;
+      const mortalTop = [...enemies]
+        .filter((enemy) => enemy.physical?.mortalPenGain > 0 && enemy.armor !== null)
+        .sort((a, b) => b.physical.mortalPenGain - a.physical.mortalPenGain)[0];
+      const mortalTopClause = mortalTop
+        ? `up to +${formatPct(mortalTop.physical.mortalPenGain)}${finishing ? ' more' : ''} vs ${mortalTop.name}, ${Math.round(mortalTop.armor)} ${resistName}` : '';
+      const mortalHybrid = primarySchool === 'hybrid'
+        ? `~+${formatPct(mortalGain * share)} total across your ${formatPct(share)} ${schoolName} split` : '';
+      const mortalParen = mortalTopClause ? ` (${mortalTopClause})` : '';
+      const mortalHybridParen = mortalHybrid ? ` (${mortalHybrid})` : '';
       return {
         tone: 'warn',
         kind: 'mortal-reminder',
         school,
-        title: 'Armor pen + anti-heal (Mortal Reminder)',
-        text: `${bench.percentLabel} adds +${formatPct(stats.pctPenGain)} physical dmg${hybridParen} and enemies have heavy healing — Mortal Reminder covers both${topParen}.`
+        title: finishing ? 'Finish Mortal Reminder (pen + anti-heal)' : 'Armor pen + anti-heal (Mortal Reminder)',
+        text: finishing
+          ? `Finishing Mortal Reminder upgrades your pen and cuts heavy enemy healing${mortalNote}${mortalParen}.`
+          : `Mortal Reminder’s ${mortalLabel} adds +${formatPct(mortalGain)} physical dmg${mortalHybridParen} and enemies have heavy healing — it covers both${mortalNote}${mortalParen}.`
+      };
+    }
+
+    if (isCritBuilder && (avgGiantSlayer >= 0.02 || finishing)) {
+      const gsPart = avgGiantSlayer >= 0.02 ? ` + ${formatPct(avgGiantSlayer)} Giant Slayer` : '';
+      return {
+        tone: 'warn',
+        kind: 'percent-pen',
+        school,
+        title: finishing ? 'Finish % Armor Pen (LDR)' : '% Armor Pen recommended (LDR)',
+        text: finishing
+          ? `Finishing LDR adds +${formatPct(ldrGain)} more physical dmg (+${formatPct(fullLdrGain)} total with ${bench.percentLabel}${gsPart})${paren}.`
+          : `LDR adds +${formatPct(ldrGain)} physical dmg (${bench.percentLabel}${gsPart})${paren}.`
       };
     }
 
@@ -274,16 +469,21 @@ export function penetrationAdvice({
       tone: 'warn',
       kind: 'percent-pen',
       school,
-      title: school === 'physical' ? '% Armor Pen recommended' : '% Magic Pen recommended',
-      text: `${bench.percentLabel} (${pctItemExamples}) adds +${formatPct(stats.pctPenGain)} ${schoolName} dmg${paren}.`
+      title: finishing
+        ? (school === 'physical' ? 'Finish % Armor Pen' : 'Finish % Magic Pen')
+        : (school === 'physical' ? '% Armor Pen recommended' : '% Magic Pen recommended'),
+      text: finishing
+        ? `Finishing ${bench.percentLabel} (${pctItemExamples}) adds +${formatPct(stats.pctPenGain)} more ${schoolName} dmg (+${formatPct(fullPctGain)} total)${paren}.`
+        : `${bench.percentLabel} (${pctItemExamples}) adds +${formatPct(stats.pctPenGain)} ${schoolName} dmg${paren}.`
     };
   }
 
-  // 3) Low resists -> Flat Pen / Lethality effective
+  // 3) Low resists -> Flat Pen / Lethality effective (when % Pen doesn't already clearly beat it)
   const maxFlatResist = school === 'physical' ? PEN_FLAT_MAX_ARMOR : PEN_FLAT_MAX_MR;
+  const flatCompetitive = stats.pctPenGain <= stats.flatPenGain + PEN_FLAT_PCT_MARGIN;
   if (stats.dealt >= PEN_FLAT_MIN_DAMAGE && stats.weightedResist > 0 &&
-      stats.weightedResist <= maxFlatResist && stats.flatPenGain >= PEN_FLAT_MIN_GAIN) {
-    if (school === 'physical' && antiShieldRecommended) {
+      stats.weightedResist <= maxFlatResist && stats.flatPenGain >= PEN_FLAT_MIN_GAIN && flatCompetitive) {
+    if (school === 'physical' && antiShieldRecommended && !antiShieldForTeammate && !isCritBuilder) {
       return {
         tone: 'info',
         kind: 'serpents-fang',
@@ -319,18 +519,24 @@ export function penetrationAdvice({
 
 export class PenetrationTracker {
   constructor() {
-    this.resists = new Map(); // unitId -> { armor, mr, bonusArmor, bonusMr }
+    this.resists = new Map(); // unitId -> { armor, mr, bonusArmor, bonusMr, maxHealth, bonusHealth }
     this.targets = new Map(); // targetId -> per-target accumulated hit & counterfactual stats
+    this.enemyProfiles = new Map(); // championName -> { level, itemBonusHp }
     this.catalog = DEFAULT_PEN_CATALOG;
     this.physCompletedSet = new Set(DEFAULT_PEN_CATALOG.physicalCompletedIds);
     this.physComponentSet = new Set(DEFAULT_PEN_CATALOG.physicalComponentIds);
     this.magicCompletedSet = new Set(DEFAULT_PEN_CATALOG.magicCompletedIds);
     this.magicComponentSet = new Set(DEFAULT_PEN_CATALOG.magicComponentIds);
+    this.infinityEdgeSet = new Set(DEFAULT_PEN_CATALOG.infinityEdgeIds);
+    this.itemHealth = DEFAULT_PEN_CATALOG.itemHealth;
     this.currentPen = {
-      physical: { percent: 0, flat: 0, hasCompleted: false, hasComponent: false, itemName: null },
+      physical: { percent: 0, flat: 0, hasCompleted: false, hasComponent: false, hasGiantSlayer: false, itemName: null },
       magic: { percent: 0, flat: 0, hasCompleted: false, hasComponent: false, itemName: null }
     };
-    this.localStats = { attackDamage: 0, abilityPower: 0, attackRange: null };
+    this.localStats = {
+      attackDamage: 0, abilityPower: 0, attackRange: null,
+      critChance: 0, hasInfinityEdge: false
+    };
     this.hits = 0;
   }
 
@@ -341,23 +547,32 @@ export class PenetrationTracker {
     this.physComponentSet = new Set(catalog.physicalComponentIds || DEFAULT_PEN_CATALOG.physicalComponentIds);
     this.magicCompletedSet = new Set(catalog.magicCompletedIds || DEFAULT_PEN_CATALOG.magicCompletedIds);
     this.magicComponentSet = new Set(catalog.magicComponentIds || DEFAULT_PEN_CATALOG.magicComponentIds);
+    this.infinityEdgeSet = new Set(catalog.infinityEdgeIds || DEFAULT_PEN_CATALOG.infinityEdgeIds);
+    this.itemHealth = catalog.itemHealth || DEFAULT_PEN_CATALOG.itemHealth;
   }
 
-  resist({ id, armor, mr, bonusArmor, bonusMr }) {
+  resist({ id, armor, mr, bonusArmor, bonusMr, maxHealth, bonusHealth }) {
     if (!id) return;
     let entry = this.resists.get(id);
     if (!entry) {
       if (this.resists.size >= MAX_UNITS) return;
-      this.resists.set(id, entry = { armor: null, mr: null, bonusArmor: null, bonusMr: null });
+      this.resists.set(id, entry = { armor: null, mr: null, bonusArmor: null, bonusMr: null, maxHealth: null, bonusHealth: null });
     }
     if (Number.isFinite(armor)) entry.armor = armor;
     if (Number.isFinite(mr)) entry.mr = mr;
     if (Number.isFinite(bonusArmor)) entry.bonusArmor = bonusArmor;
     if (Number.isFinite(bonusMr)) entry.bonusMr = bonusMr;
+    if (Number.isFinite(maxHealth) && maxHealth > 0) entry.maxHealth = maxHealth;
+    if (Number.isFinite(bonusHealth) && bonusHealth >= 0) entry.bonusHealth = bonusHealth;
   }
 
-  // Reads the local player's live pen stats, attack range, and owned pen items
-  // from Riot's Live Client Data payload.
+  itemHealthValue(id) {
+    if (!Number.isSafeInteger(id) || id <= 0) return 0;
+    return this.itemHealth[id] ?? this.itemHealth[baseItemId(id)] ?? 0;
+  }
+
+  // Reads the local player's live pen stats, attack range, crit profile, owned
+  // pen/IE items, and enemy levels & HP items from Riot's Live Client Data.
   sample(data) {
     const active = data?.activePlayer;
     const stats = active?.championStats;
@@ -365,6 +580,9 @@ export class PenetrationTracker {
       if (Number.isFinite(stats.attackDamage)) this.localStats.attackDamage = stats.attackDamage;
       if (Number.isFinite(stats.abilityPower)) this.localStats.abilityPower = stats.abilityPower;
       if (Number.isFinite(stats.attackRange) && stats.attackRange > 0) this.localStats.attackRange = stats.attackRange;
+      if (Number.isFinite(stats.critChance) && stats.critChance >= 0) {
+        this.localStats.critChance = stats.critChance > 1 ? clamp01(stats.critChance / 100) : clamp01(stats.critChance);
+      }
       this.currentPen.physical.percent = normalizeLivePercentPen(stats.armorPenetrationPercent);
       this.currentPen.physical.flat = Math.max(0, (Number(stats.physicalLethality) || 0) + (Number(stats.armorPenetrationFlat) || 0));
       this.currentPen.magic.percent = normalizeLivePercentPen(stats.magicPenetrationPercent);
@@ -381,15 +599,39 @@ export class PenetrationTracker {
       const magicComponent = me.items.find((entry) => matchesItemSet(entry?.itemID, this.magicComponentSet));
       this.currentPen.physical.hasCompleted = !!physCompleted;
       this.currentPen.physical.hasComponent = !!physComponent && !physCompleted;
+      this.currentPen.physical.hasGiantSlayer = !!physCompleted &&
+        baseItemId(physCompleted.itemID) === 3036 &&
+        (this.catalog.giantSlayerMax ?? DEFAULT_PEN_CATALOG.giantSlayerMax) > 0;
       this.currentPen.physical.itemName = physCompleted?.displayName || null;
       this.currentPen.magic.hasCompleted = !!magicCompleted;
       this.currentPen.magic.hasComponent = !!magicComponent && !magicCompleted;
       this.currentPen.magic.itemName = magicCompleted?.displayName || null;
+      this.localStats.hasInfinityEdge = me.items.some((entry) => matchesItemSet(entry?.itemID, this.infinityEdgeSet));
+    }
+    if (players.length <= 20) {
+      for (const player of players) {
+        if (me && player.team && me.team && player.team === me.team) continue;
+        if (typeof player.championName !== 'string' || !player.championName) continue;
+        const name = player.championName.slice(0, 40);
+        const level = Number.isFinite(player.level) && player.level >= 1 ? player.level : null;
+        const itemBonusHp = Array.isArray(player.items)
+          ? player.items.reduce((sum, entry) => sum + this.itemHealthValue(entry?.itemID), 0)
+          : 0;
+        this.enemyProfiles.set(name, { level, itemBonusHp });
+      }
     }
   }
 
   get localMelee() {
     return this.localStats.attackRange === null ? null : this.localStats.attackRange <= PEN_MELEE_MAX_RANGE;
+  }
+
+  get localCritBuilder() {
+    return this.localStats.critChance >= 0.25 || this.localStats.hasInfinityEdge;
+  }
+
+  get localHasInfinityEdge() {
+    return this.localStats.hasInfinityEdge;
   }
 
   resetHits() {
@@ -469,8 +711,20 @@ export class PenetrationTracker {
   }
 
   // Computes the Penetration card snapshot for all known opposing champions.
-  snapshot({ enemies = [], gameTime = null, antiHealRecommended = false, antiShieldRecommended = false } = {}) {
+  snapshot({
+    enemies = [],
+    gameTime = null,
+    antiHealRecommended = false,
+    antiShieldRecommended = false,
+    antiShieldForTeammate = false,
+    enemyHealing = null
+  } = {}) {
     if (!enemies.length) return null;
+    const healingMap = enemyHealing instanceof Map ? enemyHealing
+      : enemyHealing && typeof enemyHealing === 'object' ? new Map(Object.entries(enemyHealing)) : null;
+    const gsMax = this.catalog.giantSlayerMax ?? DEFAULT_PEN_CATALOG.giantSlayerMax;
+    const gsMaxHp = this.catalog.giantSlayerMaxHp ?? DEFAULT_PEN_CATALOG.giantSlayerMaxHp;
+    const mortalPct = this.catalog.mortalPercent ?? DEFAULT_PEN_CATALOG.mortalPercent;
     const rows = [];
     let totalPhys = 0;
     let totalMagic = 0;
@@ -480,6 +734,7 @@ export class PenetrationTracker {
     for (const enemy of enemies) {
       const res = this.resists.get(enemy.id);
       const bucket = this.targets.get(enemy.id);
+      const profile = this.enemyProfiles.get(enemy.name);
       const phys = bucket?.physical || 0;
       const magic = bucket?.magic || 0;
       const trueDmg = bucket?.true || 0;
@@ -490,7 +745,42 @@ export class PenetrationTracker {
       totalTrue += trueDmg;
       totalMitigated += mitigated;
 
-      const evalSchool = (resist, curPen, benchPct, benchFlat, prefix) => {
+      const maxHealth = res?.maxHealth ?? null;
+      const itemBonusHp = profile?.itemBonusHp || 0;
+      const estBase = profile?.level != null ? estimatedBaseHealth(profile.level) : null;
+      let bonusHealth = null;
+      if (res?.bonusHealth != null) {
+        bonusHealth = res.bonusHealth;
+      } else if (maxHealth !== null && estBase !== null) {
+        bonusHealth = Math.max(itemBonusHp, Math.max(0, maxHealth - estBase));
+      } else if (itemBonusHp > 0) {
+        bonusHealth = itemBonusHp;
+      }
+      const giantSlayer = giantSlayerBonus(bonusHealth, gsMax, gsMaxHp);
+
+      const healInfo = healingMap?.get(enemy.name);
+      let enemyHealShare = 0;
+      if (healInfo) {
+        if (Number.isFinite(healInfo.share)) {
+          enemyHealShare = healInfo.share >= 0.12 ? healInfo.share : 0;
+        } else if (Number.isFinite(healInfo.combatTaken) && healInfo.combatTaken >= 1500) {
+          const received = Number.isFinite(healInfo.combatReceived) && healInfo.combatReceived > 0
+            ? healInfo.combatReceived : (healInfo.combatTotal || 0);
+          if (received >= 1000) {
+            const ratio = received / healInfo.combatTaken;
+            if (ratio >= 0.12) enemyHealShare = ratio;
+          }
+        } else if (healInfo.taken >= 1500) {
+          const received = Number.isFinite(healInfo.received) && healInfo.received > 0 ? healInfo.received : healInfo.total;
+          if (received >= 1000) {
+            const ratio = received / healInfo.taken;
+            if (ratio >= 0.12) enemyHealShare = ratio;
+          }
+        }
+      }
+      const gwMult = grievousWoundsMultiplier(enemyHealShare);
+
+      const evalSchool = (resist, curPen, benchPct, benchFlat, prefix, isPhysical = false) => {
         if (resist === null) {
           return {
             effectiveResist: null, reduction: null,
@@ -498,15 +788,21 @@ export class PenetrationTracker {
             currentBonusDmg: bucket?.[`${prefix}CurrentBonus`] || 0,
             currentPctBonusDmg: bucket?.[`${prefix}CurrentPctBonus`] || 0,
             currentFlatBonusDmg: bucket?.[`${prefix}CurrentFlatBonus`] || 0,
-            pctPenGain: 0, pctPenExtraDmg: bucket?.[`${prefix}PctExtra`] || 0,
-            flatPenGain: 0, flatPenExtraDmg: bucket?.[`${prefix}FlatExtra`] || 0
+            pctPenGain: 0, fullPctPenGain: 0, pctPenExtraDmg: bucket?.[`${prefix}PctExtra`] || 0,
+            flatPenGain: 0, flatPenExtraDmg: bucket?.[`${prefix}FlatExtra`] || 0,
+            ...(isPhysical && { ldrGain: giantSlayer, fullLdrGain: giantSlayer, mortalPenGain: 0, fullMortalPenGain: 0, gwMult })
           };
         }
         const eff = effectiveResist(resist, curPen.percent, curPen.flat);
         const split = currentPenSplit(resist, curPen);
         const nextPct = { percent: combinePercentPen(curPen.percent, benchPct, curPen), flat: curPen.flat };
         const nextFlat = { percent: curPen.percent, flat: curPen.flat + benchFlat };
-        return {
+        const pctPenGain = curPen.hasCompleted ? split.total : penGain(resist, curPen, nextPct);
+        const zeroPctPen = { percent: 0, flat: curPen.flat };
+        const fullPctPenGain = curPen.hasComponent && !curPen.hasCompleted
+          ? penGain(resist, zeroPctPen, { percent: benchPct, flat: curPen.flat })
+          : pctPenGain;
+        const base = {
           effectiveResist: eff,
           reduction: mitigationShare(eff),
           currentBoost: split.total,
@@ -515,11 +811,23 @@ export class PenetrationTracker {
           currentBonusDmg: bucket?.[`${prefix}CurrentBonus`] || 0,
           currentPctBonusDmg: bucket?.[`${prefix}CurrentPctBonus`] || 0,
           currentFlatBonusDmg: bucket?.[`${prefix}CurrentFlatBonus`] || 0,
-          pctPenGain: curPen.hasCompleted ? split.total : penGain(resist, curPen, nextPct),
+          pctPenGain,
+          fullPctPenGain,
           pctPenExtraDmg: bucket?.[`${prefix}PctExtra`] || 0,
           flatPenGain: penGain(resist, curPen, nextFlat),
           flatPenExtraDmg: bucket?.[`${prefix}FlatExtra`] || 0
         };
+        if (isPhysical) {
+          const nextMortal = { percent: combinePercentPen(curPen.percent, mortalPct, curPen), flat: curPen.flat };
+          base.ldrGain = (1 + pctPenGain) * (1 + giantSlayer) - 1;
+          base.fullLdrGain = (1 + fullPctPenGain) * (1 + giantSlayer) - 1;
+          base.mortalPenGain = curPen.hasCompleted ? split.total : penGain(resist, curPen, nextMortal);
+          base.fullMortalPenGain = curPen.hasComponent && !curPen.hasCompleted
+            ? penGain(resist, zeroPctPen, { percent: mortalPct, flat: curPen.flat })
+            : base.mortalPenGain;
+          base.gwMult = gwMult;
+        }
+        return base;
       };
 
       const armor = res?.armor ?? null;
@@ -531,10 +839,13 @@ export class PenetrationTracker {
         mr,
         bonusArmor: res?.bonusArmor ?? null,
         bonusMr: res?.bonusMr ?? null,
+        maxHealth,
+        bonusHealth,
+        giantSlayer,
         dealt: { total: dealt, physical: phys, magic, true: trueDmg },
         mitigated,
-        physical: evalSchool(armor, this.currentPen.physical, this.catalog.physicalPercent, this.catalog.physicalFlat, 'phys'),
-        magic: evalSchool(mr, this.currentPen.magic, this.catalog.magicPercent, this.catalog.magicFlat, 'magic')
+        physical: evalSchool(armor, this.currentPen.physical, this.catalog.physicalPercent, this.catalog.physicalFlat, 'phys', true),
+        magic: evalSchool(mr, this.currentPen.magic, this.catalog.magicPercent, this.catalog.magicFlat, 'magic', false)
       });
     }
 
@@ -567,13 +878,14 @@ export class PenetrationTracker {
       const mitigated = rows.reduce((sum, row) => sum + (this.targets.get(row.id)?.[`${prefix}Mitigated`] || 0), 0);
       const hitEnemies = seen.filter((row) => row.dealt[school] > 0).length;
       const weightedByHits = seen.length > 0 && (hitEnemies >= 3 || (dealt >= PEN_PCT_MIN_DAMAGE && hitEnemies >= 2));
-      const prior = weightedByHits ? 0.15 * (dealt / seen.length) : 1;
+      const prior = weightedByHits ? PEN_HIT_WEIGHT_PRIOR * (dealt / seen.length) : 1;
       const weights = seen.map((row) => (weightedByHits ? row.dealt[school] + prior : 1));
       const weightSum = weights.reduce((sum, w) => sum + w, 0);
       const avg = (getter) => (weightSum > 0 ? seen.reduce((sum, row, idx) => sum + getter(row) * weights[idx], 0) / weightSum : 0);
-      const unweightedResist = seen.length ? seen.reduce((sum, row) => sum + row[resistKey], 0) / seen.length : 0;
+      const unweightedAvg = (getter) => (seen.length ? seen.reduce((sum, row) => sum + getter(row), 0) / seen.length : 0);
+      const unweightedResist = unweightedAvg((row) => row[resistKey]);
 
-      return {
+      const summary = {
         dealt,
         mitigated,
         mitigatedShare: dealt + mitigated > 0 ? mitigated / (dealt + mitigated) : 0,
@@ -586,11 +898,23 @@ export class PenetrationTracker {
         currentPctBonusDmg: rows.reduce((sum, row) => sum + row[school].currentPctBonusDmg, 0),
         currentFlatBonusDmg: rows.reduce((sum, row) => sum + row[school].currentFlatBonusDmg, 0),
         pctPenGain: avg((row) => row[school].pctPenGain),
+        fullPctPenGain: avg((row) => row[school].fullPctPenGain),
+        unweightedFullPctPenGain: unweightedAvg((row) => row[school].fullPctPenGain),
         pctPenExtraDmg: rows.reduce((sum, row) => sum + row[school].pctPenExtraDmg, 0),
         flatPenGain: avg((row) => row[school].flatPenGain),
         flatPenExtraDmg: rows.reduce((sum, row) => sum + row[school].flatPenExtraDmg, 0),
         weightedByHits
       };
+      if (school === 'physical') {
+        summary.avgGiantSlayer = avg((row) => row.giantSlayer);
+        summary.ldrGain = avg((row) => row.physical.ldrGain);
+        summary.fullLdrGain = avg((row) => row.physical.fullLdrGain);
+        summary.unweightedFullLdrGain = unweightedAvg((row) => row.physical.fullLdrGain);
+        summary.ldrScore = avg((row) => 1 + row.physical.fullLdrGain);
+        summary.mortalScore = avg((row) => (1 + row.physical.fullMortalPenGain) * row.physical.gwMult);
+        summary.mortalPenGain = avg((row) => row.physical.mortalPenGain);
+      }
+      return summary;
     };
 
     const schools = {
@@ -611,7 +935,10 @@ export class PenetrationTracker {
     const benchmarks = {
       physical: {
         percent: this.catalog.physicalPercent,
+        mortalPercent: mortalPct,
         flat: this.catalog.physicalFlat,
+        giantSlayerMax: gsMax,
+        giantSlayerMaxHp: gsMaxHp,
         percentLabel: this.catalog.physicalPercentLabel,
         flatLabel: this.catalog.physicalFlatLabel
       },
@@ -645,6 +972,21 @@ export class PenetrationTracker {
       mitigatedShare: totalDealt + totalMitigated > 0 ? totalMitigated / (totalDealt + totalMitigated) : 0
     };
 
+    const localBuild = {
+      critChance: this.localStats.critChance,
+      hasInfinityEdge: this.localStats.hasInfinityEdge,
+      isCritBuilder: this.localCritBuilder
+    };
+
+    const ldrVsMortal = healingMap && schools.physical.mortalScore > 0
+      ? {
+          ldrScore: schools.physical.ldrScore,
+          mortalScore: schools.physical.mortalScore,
+          ldrEdge: schools.physical.ldrScore / schools.physical.mortalScore - 1,
+          ldrBeatsMortal: schools.physical.ldrScore > schools.physical.mortalScore * LDR_OVER_MORTAL_MARGIN
+        }
+      : null;
+
     // Strip internal numeric object IDs from persisted snapshot rows.
     const enemyRows = rows.map(({ id: _id, ...rest }) => rest);
     const advice = penetrationAdvice({
@@ -656,9 +998,12 @@ export class PenetrationTracker {
       benchmarks,
       schools,
       enemies: enemyRows,
+      localBuild,
+      ldrVsMortal,
       gameTime,
       antiHealRecommended,
-      antiShieldRecommended
+      antiShieldRecommended,
+      antiShieldForTeammate
     });
 
     return {
@@ -669,6 +1014,8 @@ export class PenetrationTracker {
       currentPen,
       benchmarks,
       schools,
+      localBuild,
+      ...(ldrVsMortal && { ldrVsMortal }),
       enemies: enemyRows,
       advice
     };

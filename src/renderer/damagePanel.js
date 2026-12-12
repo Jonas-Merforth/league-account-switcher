@@ -1,5 +1,6 @@
-import { healedBack, shieldedShare } from '../core/healingTracker.js';
+import { combatHealedBack, healedBack, healingReceived, shieldedShare } from '../core/healingTracker.js';
 import { pairGoldMatchups } from '../core/goldMatchups.js';
+import { RANK_STATS, teamRankings } from './teamRanking.js';
 
 let timer;
 let initialized = false;
@@ -11,6 +12,8 @@ let teamView = 'match';
 let goldView = 'team';
 let healingView = 'healing';
 let penView = 'percent';
+let rankView = RANK_STATS[0].id;
+let lastAdvice = '';
 let refreshQueued = false;
 let lastState = null;
 let recording = null;
@@ -199,7 +202,10 @@ function partyRow(attacker, top, sum) {
 
 // Damage the player received, ranked by attacker.
 // Damage taken by attacker, or the player's damage by target.
-function renderParties(id, summary, parties) {
+// With `champions`, the damage type bar counts enemy champions only and the
+// card shows how much of their damage came from basic attacks. Minions,
+// turrets and monsters would otherwise skew an Armor or Magic Resist choice.
+function renderParties(id, summary, parties, { champions = false } = {}) {
   const card = get(id);
   const has = summary?.total > 0;
   card.querySelector('.damage-value').textContent = has ? whole.format(summary.total) : '—';
@@ -208,12 +214,34 @@ function renderParties(id, summary, parties) {
   if (summary?.duration > 0 && has) details.push(clock(summary.duration));
   if (has) details.push(`${whole.format(summary.hits)} ${summary.hits === 1 ? 'hit' : 'hits'}`);
   card.querySelector('.damage-rate').textContent = details.join(' · ');
-  renderTypes(card, has ? summary.types : null);
   const rows = (parties || []).filter((attacker) => attacker.amount > 0);
+  const heroes = champions ? rows.filter((attacker) => attacker.kind === 'champion') : [];
+  const heroTypes = heroes.length ? Object.fromEntries(TYPES.map((type) =>
+    [type, heroes.reduce((total, attacker) => total + (attacker.types?.[type] || 0), 0)])) : null;
+  renderTypes(card, has ? heroTypes ?? summary.types : null);
+  card.querySelector('.damage-type-note')?.classList.toggle('hidden', !heroTypes);
   const sum = rows.reduce((total, attacker) => total + attacker.amount, 0);
-  card.querySelector('.damage-breakdown').replaceChildren(...rows.map((attacker) =>
-    partyRow(attacker, Math.max(...rows.map((row) => row.amount)), sum)));
+  card.querySelector('.damage-breakdown').replaceChildren(...rows.map((attacker) => {
+    const row = partyRow(attacker, Math.max(...rows.map((entry) => entry.amount)), sum);
+    if (champions && attacker.kind === 'champion' && Number.isFinite(attacker.attack)) {
+      row.title += ` · Basic attacks ${percentOf(attacker.attack / attacker.amount)}`;
+    }
+    return row;
+  }));
   card.querySelector('.damage-empty').classList.toggle('hidden', rows.length > 0);
+  const foot = card.querySelector('.damage-attack-share');
+  if (!foot) return;
+  // Games saved before basic attacks were told apart have no attack amounts.
+  const tracked = heroes.filter((attacker) => Number.isFinite(attacker.attack));
+  const heroSum = tracked.reduce((total, attacker) => total + attacker.amount, 0);
+  foot.classList.toggle('hidden', !(heroSum > 0));
+  if (!(heroSum > 0)) return;
+  const attack = Math.min(heroSum, tracked.reduce((total, attacker) => total + attacker.attack, 0));
+  for (const [type, value] of [['attack', attack], ['ability', heroSum - attack]]) {
+    foot.querySelector(`.damage-type-bar [data-type="${type}"]`).style.width = `${(value / heroSum) * 100}%`;
+    const legend = foot.querySelector(`.damage-type-legend [data-type="${type}"]`);
+    legend.querySelector('b').textContent = `${percentOf(value / heroSum)} · ${whole.format(value)}`;
+  }
 }
 
 const TEAM_STATUS = {
@@ -368,11 +396,20 @@ function renderTeam(team, state) {
   empty.classList.toggle('hidden', teams.length > 0);
 }
 
-const percentOf = (value) => value < 0.005 ? '<1%' : percent.format(value);
+const percentOf = (value) => value > 0 && value < 0.005 ? '<1%' : percent.format(value);
 
-// Healing bars split what a champion healed on itself and on teammates. The
-// percentage is the share of the damage it took that it healed back.
+// Healing a champion received, split into its own healing and healing from
+// teammates. Wounds has to land on the champion being healed.
+function healingParts(player) {
+  const received = healingReceived(player);
+  const self = Math.min(received, Math.max(0, player.self || 0));
+  return { received, self, others: Math.max(0, received - self) };
+}
+
+// Healing bars split what a champion received from itself and from teammates.
+// The percentage is the share of the damage it took that was healed back.
 function healRow(player, top, flagged) {
+  const { received, self, others } = healingParts(player);
   const side = player.side === 'unknown' ? 'other' : player.side;
   const row = element('li', `damage-row damage-attacker damage-team-row group-${side}${player.you ? ' is-you' : ''}${flagged ? ' is-flagged' : ''}`);
   const badge = element('span', 'damage-slot', attackerBadge(player.name));
@@ -381,39 +418,71 @@ function healRow(player, top, flagged) {
   if (player.you) name.append(element('span', 'damage-you', 'You'));
   const bar = element('span', 'damage-row-bar');
   const split = element('span', 'damage-split');
-  split.style.width = `${top > 0 && player.total > 0 ? Math.max(1.5, (player.total / top) * 100) : 0}%`;
-  for (const [type, value] of [['heal-self', player.self], ['heal-allies', player.allies]]) {
+  split.style.width = `${top > 0 && received > 0 ? Math.max(1.5, (received / top) * 100) : 0}%`;
+  for (const [type, value] of [['heal-self', self], ['heal-allies', others]]) {
     if (!(value > 0)) continue;
     const segment = element('i');
     segment.dataset.type = type;
-    segment.style.width = `${(value / player.total) * 100}%`;
+    segment.style.width = `${(value / received) * 100}%`;
     split.append(segment);
   }
   bar.append(split);
   const back = healedBack(player);
-  row.append(badge, name, element('span', 'damage-row-value', whole.format(player.total)),
+  const combatBack = combatHealedBack(player);
+  row.append(badge, name, element('span', 'damage-row-value', whole.format(received)),
     element('span', 'damage-row-share', back == null ? '' : percentOf(back)), bar);
-  row.title = [player.name, `Self ${whole.format(player.self)}`, `Allies ${whole.format(player.allies)}`,
-    `Received ${whole.format(player.received)}`, `Damage taken ${whole.format(player.taken)}`,
-    back != null && `Healed back ${percentOf(back)} of damage taken`].filter(Boolean).join(' · ');
+  row.title = [player.name, `Received ${whole.format(received)}`, `Self-healing ${whole.format(self)}`,
+    `From teammates ${whole.format(others)}`, player.allies > 0 && `Healed teammates for ${whole.format(player.allies)}`,
+    `Damage taken ${whole.format(player.taken)}`,
+    back != null && `Healed back ${percentOf(back)} of damage taken (whole game)`,
+    combatBack != null && `${percentOf(combatBack)} in fights (what the anti-heal advice uses)`].filter(Boolean).join(' · ');
   return row;
+}
+
+// The anti-heal banner. Once your team owns a Wounds item, it also says how
+// much of the enemy's fight healing the item actually covered.
+export function antiHealMessage(advice, live) {
+  const healers = (advice?.healers || []).slice(0, 3);
+  if (!healers.length) return null;
+  const owners = advice.owners || [];
+  // Champions healed back and enchanters healing teammates get a sentence each,
+  // led by whichever group holds the biggest healer.
+  const fights = advice.combat === false ? '' : ' in fights';
+  const list = (group) => group.map((healer, index) =>
+    index ? `${healer.name} ${percent.format(healer.share)}` : null);
+  const healed = healers.filter((healer) => !healer.teamHealer);
+  const enchanters = healers.filter((healer) => healer.teamHealer);
+  const sentences = [
+    healed.length && [`${healed[0].name} is healed back ${percent.format(healed[0].share)} of damage taken${fights}`,
+      ...list(healed).filter(Boolean)].join(', '),
+    enchanters.length && [`${enchanters[0].name} heals teammates for ${percent.format(enchanters[0].share)} of their team’s damage taken${fights}`,
+      ...list(enchanters).filter(Boolean)].join(', ')
+  ].filter(Boolean);
+  if (healers[0].teamHealer) sentences.reverse();
+  const healing = sentences.map((sentence) => `${sentence}.`).join(' ');
+  if (advice.recommended) {
+    return { tone: 'warn', title: live ? 'Anti-heal recommended' : 'Anti-heal would have helped',
+      text: `${healing} Nobody on your team has a Wounds item yet.` };
+  }
+  const owned = `${owners.map((owner) => `${owner.you ? 'You' : owner.name}: ${owner.item}`).join(' · ')}.`;
+  const wounds = advice.wounds;
+  if (!wounds) return { tone: 'ok', title: 'Your team has anti-heal', text: `${owned} ${healing}` };
+  const missed = wounds.top.map((entry) => `${entry.name} ${whole.format(entry.unwounded)}`).join(', ');
+  const coverage = `Wounds covered ${wounds.upperBound ? 'at most ' : ''}≈${percent.format(wounds.coverage)} of their fight healing since your team bought it. ` +
+    `${whole.format(wounds.unwounded)} was healed without Wounds${missed ? ` (${missed})` : ''}.`;
+  return { tone: wounds.low ? 'warn' : 'ok',
+    title: wounds.low ? (live ? 'Anti-heal is rarely applied' : 'Anti-heal was rarely applied') : 'Your team has anti-heal',
+    text: `${owned} ${coverage} ${healing}` };
 }
 
 function renderAntiHeal(card, advice, live) {
   const box = card.querySelector('.damage-antiheal');
-  const healers = (advice?.healers || []).slice(0, 3);
-  const owners = advice?.owners || [];
-  box.classList.toggle('hidden', !healers.length);
-  if (!healers.length) return;
-  const [first, ...rest] = healers;
-  const healing = `${first.name} heals back ${percent.format(first.share)} of damage taken` +
-    (rest.length ? `, ${rest.map((healer) => `${healer.name} ${percent.format(healer.share)}`).join(', ')}.` : '.');
-  box.dataset.tone = advice.recommended ? 'warn' : 'ok';
-  card.querySelector('.damage-antiheal-title').textContent = advice.recommended
-    ? (live ? 'Anti-heal recommended' : 'Anti-heal would have helped') : 'Your team has anti-heal';
-  card.querySelector('.damage-antiheal-text').textContent = advice.recommended
-    ? `${healing} Nobody on your team has a Wounds item yet.`
-    : `${owners.map((owner) => `${owner.you ? 'You' : owner.name}: ${owner.item}`).join(' · ')}. ${healing}`;
+  const message = antiHealMessage(advice, live);
+  box.classList.toggle('hidden', !message);
+  if (!message) return;
+  box.dataset.tone = message.tone;
+  card.querySelector('.damage-antiheal-title').textContent = message.title;
+  card.querySelector('.damage-antiheal-text').textContent = message.text;
 }
 
 function shieldRow(player, top, flagged) {
@@ -452,29 +521,44 @@ function shieldRow(player, top, flagged) {
   return row;
 }
 
-function renderAntiShield(card, advice, live) {
-  const box = card.querySelector('.damage-antishield');
-  if (!box) return;
-  const triggered = !!advice?.triggered;
-  const owners = advice?.owners || [];
-  box.classList.toggle('hidden', !triggered);
-  if (!triggered) return;
+export function antiShieldMessage(advice, live) {
+  if (!advice?.triggered) return null;
+  const owners = advice.owners || [];
   const topNames = (advice.shielders || []).slice(0, 3)
     .map((entry) => `${entry.name} ${percent.format(entry.share)}`).join(', ');
   const summary = advice.teamTriggered
     ? `Enemy team blocked ${percent.format(advice.teamShare)} of damage with shields (${whole.format(advice.teamAbsorbed)})` +
       (topNames ? `: ${topNames}.` : '.')
     : `${topNames} blocked heavy damage with shields (${whole.format(advice.teamAbsorbed)} team total).`;
-  const cutPct = percent.format(advice.cutRate || 0.35);
-  box.dataset.tone = advice.recommended ? 'warn' : 'ok';
-  card.querySelector('.damage-antishield-title').textContent = advice.recommended
-    ? (advice.forTeammate
-      ? (live ? 'Anti-shield recommended for AD ally' : 'Anti-shield would have helped')
-      : (live ? 'Serpent’s Fang recommended' : 'Serpent’s Fang would have helped'))
-    : 'Your team has anti-shield';
-  card.querySelector('.damage-antishield-text').textContent = advice.recommended
-    ? `${summary} Nobody on your team has Serpent’s Fang yet (~${cutPct} shield cut).`
-    : `${owners.map((owner) => `${owner.you ? 'You' : owner.name}: ${owner.item}`).join(' · ')}. ${summary}`;
+  // The cut depends on who buys it: 50% for melee, 35% for ranged.
+  const cutPct = advice.forTeammateReason === 'melee' ? percent.format(0.5)
+    : advice.forTeammateReason === 'ap' ? `${percent.format(0.35)}–${percent.format(0.5)}`
+      : percent.format(advice.cutRate || 0.35);
+  const teammateTitle = advice.forTeammateReason === 'melee'
+    ? 'Anti-shield recommended for melee AD ally'
+    : 'Anti-shield recommended for AD ally';
+  return {
+    tone: advice.recommended ? 'warn' : 'ok',
+    title: advice.recommended
+      ? (advice.forTeammate
+        ? (live ? teammateTitle : 'Anti-shield would have helped')
+        : (live ? 'Serpent’s Fang recommended' : 'Serpent’s Fang would have helped'))
+      : 'Your team has anti-shield',
+    text: advice.recommended
+      ? `${summary} Nobody on your team has Serpent’s Fang yet (~${cutPct} shield cut).`
+      : `${owners.map((owner) => `${owner.you ? 'You' : owner.name}: ${owner.item}`).join(' · ')}. ${summary}`
+  };
+}
+
+function renderAntiShield(card, advice, live) {
+  const box = card.querySelector('.damage-antishield');
+  if (!box) return;
+  const message = antiShieldMessage(advice, live);
+  box.classList.toggle('hidden', !message);
+  if (!message) return;
+  box.dataset.tone = message.tone;
+  card.querySelector('.damage-antishield-title').textContent = message.title;
+  card.querySelector('.damage-antishield-text').textContent = message.text;
 }
 
 // Every champion's healing or shield absorption since tracking began, grouped by team.
@@ -493,7 +577,7 @@ function renderHealing(healing, state) {
     chip.title = 'Damage absorbed by shields is estimated from live shield drops during combat ticks.';
   } else {
     chip.textContent = 'Reported';
-    chip.title = 'Healing totals reported by League for all ten champions.';
+    chip.title = 'Heals reported by League for all ten champions. Each row is the healing that champion received.';
   }
   renderAntiHeal(card, healing?.antiHeal, live);
   renderAntiShield(card, healing?.antiShield, live);
@@ -555,22 +639,26 @@ function renderHealing(healing, state) {
   }
 
   shieldLegend?.classList.add('hidden');
-  card.querySelector('.damage-value').textContent = me ? whole.format(me.total) : '—';
+  const mine = me ? healingParts(me) : null;
+  card.querySelector('.damage-value').textContent = mine ? whole.format(mine.received) : '—';
   const details = [];
-  if (me && healing.duration > 0) details.push(`${whole.format(me.total / healing.duration * 60)} per minute`);
-  if (me?.allies > 0) details.push(`self ${whole.format(me.self)}`, `allies ${whole.format(me.allies)}`);
+  if (mine) details.push('healing you received');
+  if (mine && healing.duration > 0) details.push(`${whole.format(mine.received / healing.duration * 60)} per minute`);
+  if (mine?.others > 0) details.push(`self ${whole.format(mine.self)}`, `from teammates ${whole.format(mine.others)}`);
+  if (me?.allies > 0) details.push(`you healed teammates for ${whole.format(me.allies)}`);
   if (players.length && healing.partial) details.push(`tracked from ${clock(healing.startedAt)}`);
   if (players.length && healing.gaps) details.push('partial coverage');
   const text = details.join(' · ');
   card.querySelector('.damage-rate').textContent = text.charAt(0).toUpperCase() + text.slice(1);
   healLegend.classList.toggle('hidden', !players.length);
   const flagged = new Set((healing?.antiHeal?.healers || []).map((healer) => healer.name));
-  const top = Math.max(0, ...players.map((player) => player.total));
+  const top = Math.max(0, ...players.map((player) => healingReceived(player)));
   list.replaceChildren(...['ally', 'enemy', 'unknown'].flatMap((side) => {
-    const group = players.filter((player) => player.side === side).sort((a, b) => b.total - a.total);
+    const group = players.filter((player) => player.side === side)
+      .sort((a, b) => healingReceived(b) - healingReceived(a));
     if (!group.length) return [];
     const head = element('div', 'damage-team-head', SIDE_NAMES[side]);
-    head.append(element('b', null, whole.format(group.reduce((sum, player) => sum + player.total, 0))));
+    head.append(element('b', null, whole.format(group.reduce((sum, player) => sum + healingReceived(player), 0))));
     const rows = element('ol', 'damage-breakdown');
     rows.append(...group.map((player) => healRow(player, top, side === 'enemy' && flagged.has(player.name))));
     return [head, rows];
@@ -659,6 +747,10 @@ function penEnemyRow(enemy, school, mode, isOwnedView, showOwnedSplit, bench, ma
   }
   tipParts.push(`${bench.flatLabel}: ${formatSignedPct(stats.flatPenGain)}` +
     (stats.flatPenExtraDmg >= 10 ? ` (+${whole.format(stats.flatPenExtraDmg)} dmg)` : ''));
+  if (school === 'physical' && enemy.giantSlayer >= 0.01) {
+    const hpNote = enemy.bonusHealth >= 50 ? ` (+${whole.format(enemy.bonusHealth)} bonus HP)` : '';
+    tipParts.push(`Giant Slayer: ${formatSignedPct(enemy.giantSlayer)}${hpNote}`);
+  }
   if (enemy.dealt?.[school] > 0) {
     tipParts.push(`Your ${school} dmg: ${whole.format(enemy.dealt[school])}`);
   }
@@ -716,29 +808,49 @@ function renderPenetration(pen, state) {
     card.querySelector('.pen-seg-a').textContent = curPen.hasCompleted ? 'Your pen' : bench.percentLabel;
     card.querySelector('.pen-seg-b').textContent = bench.flatLabel;
   }
+  // A hybrid damage split turns the switch into a choice of damage type.
+  const resistLabel = (side) => side === 'magic' ? 'Magic Resist' : 'Armor';
+  const tips = hybrid
+    ? [firstHybrid, secondHybrid].map((side) =>
+      `See what ${side === 'magic' ? 'Magic' : 'Armor'} Pen adds against each enemy’s live ${resistLabel(side)}.`)
+    : ['Compare percentage penetration against each enemy’s live resistance.',
+      'Compare flat penetration or Lethality against each enemy’s live resistance.'];
+  [card.querySelector('.pen-seg-a'), card.querySelector('.pen-seg-b')].forEach((segment, index) => {
+    const label = segment.closest('label');
+    label.title = tips[index];
+    label.querySelector('input').setAttribute('aria-description', tips[index]);
+  });
 
   const headlineGain = isOwnedView ? stats.currentBoost : mode === 'flat' ? stats.flatPenGain : stats.pctPenGain;
   const headlineExtra = isOwnedView ? stats.currentBonusDmg : mode === 'flat' ? stats.flatPenExtraDmg : stats.pctPenExtraDmg;
   const showOwnedSplit = isOwnedView && curPen.percent > 0 && curPen.flat >= 1 && stats.currentPctBoost != null;
-  card.querySelector('.damage-value').textContent = formatSignedPct(headlineGain);
+  // Pen only boosts one damage type. The headline is the gain on all of the
+  // player's damage, so it scales with that type's share of it.
+  const knownShare = pen.totals?.dealt >= 300;
+  const schoolShare = knownShare ? pen.schoolShares?.[school] || 0 : 1;
+  const scaled = knownShare && schoolShare < 0.995;
+  card.querySelector('.damage-value').textContent = formatSignedPct(scaled ? headlineGain * schoolShare : headlineGain);
 
   const schoolName = school === 'physical' ? 'physical' : 'magic';
   const flatLabelShort = school === 'physical' ? 'Lethality' : 'Flat MPen';
-  const details = [];
+  let penSource;
   if (isOwnedView) {
     if (showOwnedSplit) {
-      details.push(`${schoolName} dmg from ${percent.format(curPen.percent)} + ${Math.round(curPen.flat)} ${flatLabelShort}`);
+      penSource = `from ${percent.format(curPen.percent)} + ${Math.round(curPen.flat)} ${flatLabelShort}`;
     } else if (curPen.hasMultipleSources && curPen.percent > 0) {
-      details.push(`${schoolName} dmg from ${percent.format(curPen.percent)} ${school === 'physical' ? 'Armor' : 'Magic'} Pen`);
+      penSource = `from ${percent.format(curPen.percent)} ${school === 'physical' ? 'Armor' : 'Magic'} Pen`;
+    } else if (curPen.percent <= 0 && curPen.flat < 1 && stats.currentBonusDmg >= 100) {
+      penSource = `from ${curPen.itemName || 'your pen'} (stacks in combat)`;
     } else {
-      details.push(`${schoolName} dmg from ${curPen.itemName || 'your pen'}`);
+      penSource = `from ${curPen.itemName || 'your pen'}`;
     }
   } else {
-    details.push(`${schoolName} dmg with ${mode === 'flat' ? bench.flatLabel : bench.percentLabel}`);
+    penSource = `with ${mode === 'flat' ? bench.flatLabel : bench.percentLabel}`;
   }
-  if (hybrid && (pen.schoolShares?.[school] || 0) > 0) {
-    details.push(`~${formatSignedPct(headlineGain * pen.schoolShares[school])} total (${percentOf(pen.schoolShares[school])} ${schoolName})`);
-  }
+  const details = scaled
+    ? [`total dmg ${penSource}`,
+      `${formatSignedPct(headlineGain)} on ${schoolName} dmg (${percentOf(schoolShare)} of your damage)`]
+    : [`${schoolName} dmg ${penSource}`];
   if (stats.mitigated >= 100) {
     details.push(`${whole.format(stats.mitigated)} mitigated (${percentOf(stats.mitigatedShare)})`);
   }
@@ -775,8 +887,8 @@ function renderPenetration(pen, state) {
     secondaryLegend.classList.add('hidden');
   }
   card.querySelector('.pen-legend-note').textContent = isOwnedView
-    ? 'Right = bonus dmg from your pen'
-    : 'Right = est. extra dmg (or % reduced)';
+    ? `Rows = +% ${schoolName} dmg · right = bonus dmg from your pen`
+    : `Rows = +% ${schoolName} dmg · right = est. extra dmg (or % reduced)`;
 
   const sorted = [...enemies].sort((a, b) =>
     (b.dealt?.[school] || 0) - (a.dealt?.[school] || 0) ||
@@ -939,6 +1051,91 @@ function renderGold(gold, state) {
   empty.classList.add('hidden');
 }
 
+// Every open recommendation in one place at the top, so a glance is enough
+// mid-game. Advice that is already covered stays on its own card.
+function renderAdvice(state) {
+  const box = get('damageAdvice');
+  if (!box) return;
+  const live = !!state?.busy;
+  const pen = state?.penetration?.advice;
+  const items = [
+    ['damageHealing', antiHealMessage(state?.healing?.antiHeal, live), 'healing'],
+    ['damageHealing', antiShieldMessage(state?.healing?.antiShield, live), 'shields'],
+    ['damagePen', pen && { tone: pen.tone || 'warn', title: pen.title, text: pen.text }]
+  ].filter(([, message]) => message && message.tone !== 'ok');
+  // Rebuilt only when the advice changes, so a click is never lost to a refresh.
+  const signature = JSON.stringify(items);
+  if (signature === lastAdvice) return;
+  lastAdvice = signature;
+  box.classList.toggle('hidden', !items.length);
+  box.replaceChildren(...items.map(([cardId, message, view]) => {
+    const item = element('button', 'damage-advice-item');
+    item.type = 'button';
+    item.dataset.card = cardId;
+    if (view) item.dataset.view = view;
+    item.dataset.tone = message.tone;
+    item.title = 'Show this card';
+    item.append(element('strong', null, message.title), element('span', null, message.text));
+    return item;
+  }));
+}
+
+const RANK_FORMATS = {
+  ratio: (value, stat) => value.toLocaleString(undefined, { minimumFractionDigits: stat.digits, maximumFractionDigits: stat.digits }),
+  percent: (value) => percent.format(value),
+  signed: (value) => signedGold(value),
+  whole: (value) => whole.format(value)
+};
+
+// You against your teammates on one stat at a time. Every tab shows your place.
+function renderRank(state) {
+  const card = get('damageRank');
+  if (!card) return;
+  const rankings = teamRankings(state);
+  const tabs = get('damageRankTabs');
+  for (const stat of rankings) {
+    const place = tabs.querySelector(`[data-stat="${stat.id}"] .rank-tab-place`);
+    if (!place) continue;
+    place.textContent = stat.place ? ordinal(stat.place) : '—';
+    if (stat.place) place.dataset.place = String(stat.place);
+    else delete place.dataset.place;
+  }
+  const stat = rankings.find((entry) => entry.id === rankView) || rankings[0];
+  const format = (value) => RANK_FORMATS[stat.format](value, stat);
+  const has = stat.rows.length > 0;
+  const mine = stat.rows.find((row) => row.you);
+  card.querySelector('.damage-live').classList.toggle('hidden', !(state?.busy && has));
+  card.querySelector('.damage-source').classList.toggle('hidden', !has);
+  card.querySelector('.damage-value').textContent = stat.place ? ordinal(stat.place) : '—';
+  setPlace(card, stat.place, stat.of);
+  card.querySelector('.damage-rate').textContent = mine ? `${format(mine.value)} ${stat.unit}` : has ? stat.unit : '';
+  card.querySelector('.damage-rate').title = stat.title;
+  const values = stat.rows.map((row) => Math.abs(row.value));
+  const top = Math.max(0, ...values);
+  card.querySelector('.damage-breakdown').replaceChildren(...stat.rows.map((player) => {
+    const behind = stat.format === 'signed' && player.value < 0;
+    const row = element('li', `damage-row damage-team-row group-${behind ? 'enemy' : 'ally'}${player.you ? ' is-you' : ''}`);
+    const badge = element('span', 'damage-slot', attackerBadge(player.name));
+    badge.dataset.group = 'enemy';
+    const name = element('span', 'damage-row-name', player.name);
+    if (player.you) name.append(element('span', 'damage-you', 'You'));
+    if (player.detail) name.append(element('small', null, player.detail));
+    const bar = element('span', 'damage-row-bar');
+    const fill = element('i');
+    fill.style.width = `${top > 0 ? Math.max(1.5, (Math.abs(player.value) / top) * 100) : 0}%`;
+    bar.append(fill);
+    row.append(badge, name, element('span', 'damage-row-value', format(player.value)),
+      element('span', 'damage-row-share', player.place ? ordinal(player.place) : '—'), bar);
+    row.title = `${player.name} · ${format(player.value)} ${stat.unit}`;
+    return row;
+  }));
+  const empty = card.querySelector('.damage-empty');
+  empty.textContent = state?.busy || state?.sessionDirectory
+    ? `${stat.label} needs ${stat.needs}. It appears once that data is in.`
+    : 'Start tracking to see how you rank on your team.';
+  empty.classList.toggle('hidden', has);
+}
+
 function renderStatus(state, view) {
   const box = get('damageStatus');
   const stateName = actionError || state.error ? 'error' : state.state || 'off';
@@ -997,9 +1194,11 @@ function render(recordingState) {
   renderHealing(state.healing, state);
   renderPenetration(state.penetration, state);
   renderFight(meter);
-  renderParties('damageTaken', state.incoming, state.incoming?.attackers);
+  renderParties('damageTaken', state.incoming, state.incoming?.attackers, { champions: true });
   renderParties('damageDealt', state.dealt, state.dealt?.targets);
   renderGold(state.gold, state);
+  renderRank(state);
+  renderAdvice(state);
 }
 
 function renderFight(meter) {
@@ -1069,13 +1268,15 @@ function refreshDamageSelection({ changingGame = false } = {}) {
   renderHealing(changingGame ? null : lastState?.healing, changingGame ? null : lastState);
   renderPenetration(changingGame ? null : lastState?.penetration, changingGame ? null : lastState);
   renderFight();
-  renderParties('damageTaken');
+  renderParties('damageTaken', null, null, { champions: true });
   renderParties('damageDealt');
   renderGold(changingGame ? null : lastState?.gold, changingGame ? null : lastState);
+  renderRank(changingGame ? null : lastState);
+  renderAdvice(changingGame ? null : lastState);
   void refresh();
 }
 
-export const CARD_IDS = ['damageTotal', 'damageFight', 'damageTeam', 'damageGold', 'damageHealing', 'damagePen', 'damageTaken', 'damageDealt'];
+export const CARD_IDS = ['damageTotal', 'damageFight', 'damageTeam', 'damageGold', 'damageHealing', 'damagePen', 'damageTaken', 'damageDealt', 'damageRank'];
 
 // A saved card order, with cards it does not know placed after the nearest
 // card that comes before them by default.
@@ -1310,6 +1511,45 @@ export function setDamagePanelActive(active) {
         renderPenetration(lastState?.penetration, lastState);
       });
     }
+    try {
+      const saved = localStorage.getItem('rankView');
+      if (RANK_STATS.some((stat) => stat.id === saved)) rankView = saved;
+    } catch { /* Use default. */ }
+    get('damageRankTabs').replaceChildren(...RANK_STATS.map((stat) => {
+      const label = element('label');
+      label.title = stat.title;
+      label.dataset.stat = stat.id;
+      const option = element('input');
+      option.type = 'radio';
+      option.name = 'rankView';
+      option.value = stat.id;
+      option.checked = stat.id === rankView;
+      option.setAttribute('aria-description', stat.title);
+      option.addEventListener('change', () => {
+        if (!option.checked) return;
+        rankView = stat.id;
+        try { localStorage.setItem('rankView', rankView); } catch { /* Session preference still applies. */ }
+        renderRank(lastState);
+      });
+      const text = element('span', null, stat.label);
+      text.append(element('b', 'rank-tab-place', '—'));
+      label.append(option, text);
+      return label;
+    }));
+    // An advice line opens its card.
+    get('damageAdvice').addEventListener('click', (event) => {
+      const item = event.target.closest('.damage-advice-item');
+      const card = get(item?.dataset.card);
+      if (!card) return;
+      if (collapsedCards.has(card.id)) setCardCollapsed(card.id, false);
+      // Serpent's Fang advice opens the Shields view of the Healing card.
+      const view = card.querySelector(`[name="healingView"][value="${item.dataset.view}"]`);
+      if (view && !view.checked) {
+        view.checked = true;
+        view.dispatchEvent(new Event('change'));
+      }
+      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
     for (const option of document.querySelectorAll('[name="damageTargets"]')) {
       option.checked = option.value === targetScope;
       option.addEventListener('change', () => {

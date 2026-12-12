@@ -36,11 +36,13 @@ function splitByParty(events, duration, partyOf, kindOf) {
     const id = partyOf(e);
     let party = parties.get(id);
     if (!party) {
-      party = { id, kind: kindOf(e), amount: 0, hits: 0, types: Object.fromEntries(TYPES.map((type) => [type, 0])) };
+      party = { id, kind: kindOf(e), amount: 0, hits: 0, attack: 0, types: Object.fromEntries(TYPES.map((type) => [type, 0])) };
       parties.set(id, party);
     }
     party.amount += e.amount;
     party.hits++;
+    // Incoming hits say whether they were basic attacks.
+    if (e.attack) party.attack += e.amount;
     for (const [type, value] of e.schools ? Object.entries(e.schools) : [[e.damageType, e.amount]]) {
       types[type] += value;
       party.types[type] += value;

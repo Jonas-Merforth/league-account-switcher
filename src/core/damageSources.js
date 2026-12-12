@@ -360,6 +360,14 @@ const generatedId = (raw, kind) => new RegExp(`^GeneratedTip_${kind}_([A-Za-z0-9
 const SLOTS = { Q: 'Q', W: 'W', E: 'E', R: 'R', Passive: 'P' };
 const KIT_SPELLS = ['Q', 'W', 'E', 'R', 'Passive', 'BasicAttack', 'BasicAttack2', 'BasicAttack3', 'CritAttack', 'CritAttack2'];
 const EFFECT_SUFFIX = /(?:Attack|Missile|Damage|Dmg|Spell|Cast|Proc)\d*$/i;
+const ATTACK_SCRIPTS = ['BasicAttack', 'CritAttack',
+  ...Array.from({ length: 8 }, (_, index) => `BasicAttack${index + 2}`),
+  ...Array.from({ length: 8 }, (_, index) => `CritAttack${index + 2}`)];
+
+// Root spell hashes of a champion's basic attacks, as in AatroxBasicAttack2.
+export function basicAttackHashes(model) {
+  return new Set(ATTACK_SCRIPTS.map((script) => elfHash(model + script)));
+}
 
 // Turns the three spell hashes of a damage event into a friendly label.
 export class DamageSourceNames {

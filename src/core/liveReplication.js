@@ -20,7 +20,7 @@ const MAX_RESIST = 10_000;
 const BANK2_VARINTS = new Set([0, 1, 2]);
 const BANK2_RESIST_MASK = (1 << 3) | (1 << 29);
 const BANK3_BONUS_MASK = (1 << 3) | (1 << 4);
-const BANK5_VITAL_MASK = (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5);
+const BANK5_VITAL_MASK = (1 << 0) | (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5);
 
 // A float whose first byte would read as a marker is escaped with 0xfe.
 // A lone 0xff stands for zero.
@@ -89,6 +89,7 @@ export function readChampionReplication(vector, isChampion) {
         const vals = readBankFields(payload, fields, null, 5);
         if (!vals) continue;
         if (vals[0] !== undefined && validHealth(vals[0])) ensure().health = vals[0];
+        if (vals[1] !== undefined && validHealth(vals[1])) ensure().maxHealth = vals[1];
         if (vals[3] !== undefined && validHealth(vals[3])) ensure().shield = vals[3];
         if (vals[4] !== undefined && validHealth(vals[4])) ensure().physShield = vals[4];
         if (vals[5] !== undefined && validHealth(vals[5])) ensure().magicShield = vals[5];

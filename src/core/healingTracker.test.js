@@ -111,7 +111,7 @@ test('the live meter reports every champion’s healing by side with anti-heal h
   assert.equal(healing.duration, 300);
   assert.equal(healing.partial, false);
   assert.deepEqual(healing.antiHeal, { healers: [{ name: 'Soraka', total: 2500.5, share: 2500.5 / 2000 }],
-    owners: [{ name: 'Malphite', item: 'Bramble Vest', you: false }], recommended: false });
+    owners: [{ name: 'Malphite', item: 'Bramble Vest', you: false }], recommended: false, combat: false });
   assert.deepEqual(live.snapshot().healing, healing);
 
   // League's item data replaces the built-in list.
@@ -212,4 +212,79 @@ test('reads Serpent’s Fang from League item data and evaluates mode-aware anti
   assert.equal(covered.triggered, true);
   assert.equal(covered.recommended, false);
   assert.equal(covered.owners.length, 1);
+
+  // Ranged AD (35% cut) at moderate 14.3% Classic shielding recommends it for a
+  // melee AD ally first, then recommends personally once shields exceed 18%+ (or 22%+ for crit).
+  const rangedModerate = antiShieldAdvice(srTeam, [], {
+    aram: false, localPhysicalShare: 0.9, localMelee: false, localCritBuilder: true
+  });
+  assert.equal(rangedModerate.recommended, true);
+  assert.equal(rangedModerate.forTeammate, true);
+  assert.equal(rangedModerate.forTeammateReason, 'melee');
+
+  const heavyShields = [
+    { name: 'Karma', side: 'enemy', taken: 8000, shieldAbsorbed: 3000 },
+    { name: 'Lulu', side: 'enemy', taken: 8000, shieldAbsorbed: 2500 },
+    { name: 'Jinx', side: 'enemy', taken: 8000, shieldAbsorbed: 2000 }
+  ]; // 7,500 / 31,500 = 23.8%
+  const rangedHeavy = antiShieldAdvice(heavyShields, [], {
+    aram: false, localPhysicalShare: 0.9, localMelee: false, localCritBuilder: true
+  });
+  assert.equal(rangedHeavy.recommended, true);
+  assert.equal(rangedHeavy.forTeammate, false);
+  assert.equal(rangedHeavy.forTeammateReason, null);
+});
+
+test('flags backline enchanters who heal teammates for a large share of enemy team damage taken', () => {
+  const players = [
+    { name: 'Soraka', side: 'enemy', total: 4500, self: 300, allies: 4200, taken: 700 },
+    { name: 'Jinx', side: 'enemy', total: 0, self: 0, allies: 0, taken: 10000 },
+    { name: 'Sion', side: 'enemy', total: 0, self: 0, allies: 0, taken: 12000 }
+  ];
+  const advice = antiHealAdvice(players);
+  assert.equal(advice.recommended, true);
+  assert.equal(advice.healers.length, 1);
+  assert.equal(advice.healers[0].name, 'Soraka');
+  assert.equal(advice.healers[0].teamHealer, true);
+  assert.ok(Math.abs(advice.healers[0].share - (4200 / 22700)) < 1e-9);
+});
+
+test('separates champion-combat healing from out-of-combat jungle/fountain healing for anti-heal advice', () => {
+  const tracker = new HealingTracker();
+  // Unit 1 (jungler): takes 5,000 dmg in champion combat, heals only 500 in combat
+  // plus 4,000 out of combat (jungle camps / fountain) -> 45% total, but only 10% in combat!
+  tracker.replication(1, 10_000);
+  tracker.vital({ id: 1, health: 2000 });
+  tracker.marker(1, { champion: true, time: 11_000 });
+  tracker.heal({ sourceId: 1, targetId: 1, amount: 500, time: 12_000 });
+  tracker.replication(2, 12_500);
+  tracker.vital({ id: 1, health: 500 }); // lost = 2000 - 500 + 500 = 2000 combatTaken
+  // Out-of-combat heals 10s later (well outside 5s champion-combat window)
+  tracker.heal({ sourceId: 1, targetId: 1, amount: 4000, time: 25_000 });
+  tracker.replication(3, 25_500);
+  tracker.vital({ id: 1, health: 2000 });
+
+  // Unit 2 (drain healer): takes 6,000 dmg in champion combat, heals 2,400 in combat (40%)
+  tracker.replication(4, 30_000);
+  tracker.vital({ id: 2, health: 3000 });
+  tracker.marker(2, { champion: true, time: 31_000 });
+  tracker.heal({ sourceId: 2, targetId: 2, amount: 2400, time: 32_000 });
+  tracker.replication(5, 32_500);
+  tracker.vital({ id: 2, health: 400 }); // lost = 3000 - 400 + 2400 = 5000 combatTaken
+
+  const jg = tracker.totals(1);
+  const aatrox = tracker.totals(2);
+  assert.equal(jg.total, 4500);
+  assert.equal(jg.combatTotal, 500);
+  assert.equal(jg.combatTaken, 2000);
+  assert.equal(aatrox.combatTotal, 2400);
+  assert.equal(aatrox.combatTaken, 5000);
+
+  const advice = antiHealAdvice([
+    { name: 'Diana', side: 'enemy', ...jg },
+    { name: 'Aatrox', side: 'enemy', ...aatrox }
+  ]);
+  assert.equal(advice.recommended, true);
+  assert.deepEqual(advice.healers.map((h) => h.name), ['Aatrox']);
+  assert.ok(Math.abs(advice.healers[0].share - (2400 / 5000)) < 1e-9);
 });
