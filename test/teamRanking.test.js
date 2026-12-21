@@ -37,6 +37,19 @@ function state() {
 
 const byId = (rankings, id) => rankings.find((stat) => stat.id === id);
 
+test('damage per kill comes second, includes live damage and skips players without kills', () => {
+  const game = state();
+  const ranking = teamRankings(game)[1];
+  assert.equal(ranking.id, 'dmgKill');
+  assert.deepEqual(ranking.rows.map(({ name, value, place }) => [name, value, place]),
+    [['Leona', 3000, 1], ['Jinx', 2100, 2], ['Ahri', 2100, 2]]);
+
+  game.team.source = 'matchHistory';
+  game.team.teams[0].players[1].kills = 0;
+  assert.deepEqual(teamRankings(game)[1].rows.map(({ name, value }) => [name, value]),
+    [['Ahri', 2100], ['Jinx', 2000]]);
+});
+
 test('ranks the local player against teammates on every stat', () => {
   const rankings = teamRankings(state());
   assert.deepEqual(rankings.map((stat) => stat.id), RANK_STATS.map((stat) => stat.id));

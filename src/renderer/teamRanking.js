@@ -37,6 +37,14 @@ export const RANK_STATS = Object.freeze([
       const damage = damageNow(player, context);
       return damage !== null && player.gold?.gold > 0 ? damage / player.gold.gold : null;
     } },
+  { id: 'dmgKill', label: 'Dmg / kill', unit: 'damage per kill', format: 'whole',
+    title: 'Total champion damage divided by your kills. Players enter the ranking after their first kill.',
+    needs: 'team damage and at least one kill on your team',
+    value: (player, context) => {
+      const damage = damageNow(player, context);
+      const kills = scores(player)?.kills;
+      return damage !== null && kills > 0 ? damage / kills : null;
+    } },
   { id: 'dmgTaken', label: 'Dmg / taken', unit: 'damage dealt per damage taken', format: 'ratio', digits: 2,
     title: 'Champion damage dealt for every point of damage taken. Shows who trades best.',
     needs: 'team damage',
