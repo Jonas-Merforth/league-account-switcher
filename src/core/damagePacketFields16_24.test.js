@@ -10,7 +10,8 @@ import {
   decodeDamageBatch,
   decodeDamageHeroSpawn,
   decodeDeathRecap,
-  decodeReplication
+  decodeReplication,
+  decodeSpellCast
 } from './damagePacketFields16_24.js';
 
 const session = (build) => readDamageSession(
@@ -208,4 +209,32 @@ test('unverified 16.24 hotfix fails closed on malformed role packets or unreadab
   assert.equal(stopped, true);
   assert.match(recorder.error, /hotfix.*unsupported/i);
   assert.equal(recorder.teamSnapshot(), null);
+});
+
+test('reads the caster and spell slot from captured 16.24 casts', () => {
+  const casts = [
+    // One target in the list, an ultimate.
+    ['ebe623f05b2f869a2c3aab37061af1e90501a43565b78fbecfc2cf50c8ee8f3eab27cb58397b7bb170b1b15a4678895aeb2367aa60739cfb12c06a471c7adbdb130bb46233aaaaaaaadb2d649bf35ebac1478bc38b6f5177c1ce0cfec854893c4141808070014ea568f3b966c52f1756d325d8d399b29c9821519ac6f7ed4eda37', 0x40000041, 3],
+    ['1fe615b361af878ed4390b71071af1f91d01a8af66468f8efa40cfb1db058fbeb777e27cb170b1b11ac008c01ac394254ad829d9f7a2e902489adbdb1303da4f01aaaaaaaa034872a164f4a6c127a7a58ba3e39bc1ccdde19965774141415c5c5c014e6825506d81012e9c5f735f6c0a142cb69a31fc86550f455cc7d2a537', 0x40000040, 4],
+    // Four targets in the list, a Q.
+    ['f5e3d99f5b6f869e8c340b37061a90b30531f47658648f9cde40cf3accab8f0e633bea4c89438b4b4c494364214bb7498585e995b170b1b15a4678895aeb2367aa60739ceb1cc0ab227f6adbdb13fb0410b0aaaaaaaadb2f607edcb1f0c128bca58b2109a1c1eefb1e893c41418080f0004e9e66ec79af912e813af4ebeb477a4fcd47f40a13209af640430ebd3a37', 0x4000003d, 0]
+  ];
+  for (const [hex, sourceId, slot] of casts) {
+    const packet = Buffer.from(hex, 'hex');
+    assert.deepEqual(decodeSpellCast(packet), { sourceId, slot });
+    assert.throws(() => decodeSpellCast(packet.subarray(0, 40)), RangeError);
+  }
+  assert.throws(() => decodeSpellCast(Buffer.alloc(0)), RangeError);
+});
+
+test('only ultimates and summoner spells reach the fight timer, and bad casts are skipped', () => {
+  const live = new DamageLive('unused');
+  live.protocol = session('16.24.846.9498').protocol;
+  live.anchors = [{ time: 100000, gameTime: 60 }];
+  const receive = (hex, time) => live.readSpellCast(Buffer.from(hex, 'hex'), time);
+  receive('ebe623f05b2f869a2c3aab37061af1e90501a43565b78fbecfc2cf50c8ee8f3eab27cb58397b7bb170b1b15a4678895aeb2367aa60739cfb12c06a471c7adbdb130bb46233aaaaaaaadb2d649bf35ebac1478bc38b6f5177c1ce0cfec854893c4141808070014ea568f3b966c52f1756d325d8d399b29c9821519ac6f7ed4eda37', 101500);
+  receive('f5e3d99f5b6f869e8c340b37061a90b30531f47658648f9cde40cf3accab8f0e633bea4c89438b4b4c494364214bb7498585e995b170b1b15a4678895aeb2367aa60739ceb1cc0ab227f6adbdb13fb0410b0aaaaaaaadb2f607edcb1f0c128bca58b2109a1c1eefb1e893c41418080f0004e9e66ec79af912e813af4ebeb477a4fcd47f40a13209af640430ebd3a37', 101600);
+  receive('ebe623f05b2f', 101700);
+  assert.deepEqual(live.fightCasts, [{ sourceId: 0x40000041, time: 61.5, packetTime: 101500 }]);
+  assert.equal(live.protocolError, null);
 });

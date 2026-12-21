@@ -12,6 +12,9 @@ import { readChampionReplication } from './liveReplication.js';
 
 const RECAP_PAIR_WINDOW_MS = 2;
 const MAX_FIGHT_MARKERS = 100_000;
+// Death Recap counts ultimates and summoner spells even before they hit.
+const FIRST_RECAP_SLOT = 3;
+const LAST_RECAP_SLOT = 5;
 // Thornmail and Bramble Vest wound enemies who hit their owner. Other Wounds
 // items wound the enemies their owner damages.
 const REFLECT_WOUND_ITEMS = new Set([3075, 3076]);
@@ -40,6 +43,7 @@ export class DamageLive {
     this.rosterTeams = new Map();
     this.teamLive = new TeamLiveEstimate();
     this.fightMarkers = [];
+    this.fightCasts = [];
     this.teamLiveLoss = 0;
     this.healing = new HealingTracker();
     this.gold = new GoldTracker();
@@ -109,6 +113,10 @@ export class DamageLive {
       onPacket: ({ type, fields, direction, time }) => {
         if (direction === 'in' && (type === protocol.marker || type === protocol.replication)) {
           this.readTeamLive(type, fields, time);
+          return;
+        }
+        if (direction === 'in' && type === protocol.spellCast) {
+          this.readSpellCast(fields, time);
           return;
         }
         if (direction === 'in' && (type === protocol.recapOwner || type === protocol.recap)) {
@@ -259,6 +267,17 @@ export class DamageLive {
     } catch { this.teamLiveLoss++; this.failHotfix(); }
     finally { this.noteWounds(time); }
   }
+  // Casts only refine the live fight timer, so an unreadable one is skipped.
+  readSpellCast(fields, time) {
+    let cast;
+    try { cast = this.protocol.fields.decodeSpellCast(fields); }
+    catch { return; }
+    if (!cast || cast.slot < FIRST_RECAP_SLOT || cast.slot > LAST_RECAP_SLOT) return;
+    const gameTime = this.gameTimeAt(time, 5000);
+    if (gameTime === null) return;
+    if (this.fightCasts.length >= MAX_FIGHT_MARKERS) this.fightCasts.splice(0, MAX_FIGHT_MARKERS / 2);
+    this.fightCasts.push({ sourceId: cast.sourceId, time: gameTime, packetTime: time });
+  }
   // Allies who own a Wounds item, by champion object ID.
   refreshWoundHolders() {
     const holders = new Map();
@@ -286,7 +305,7 @@ export class DamageLive {
       else if (this.woundHolders.get(targetId) === 'reflect' && targetId !== this.owner) this.healing.wound(sourceId, time);
     }
   }
-  // An incoming hit that is a basic attack, or an effect riding on one.
+  // A basic attack, or an effect riding on one.
   isBasicAttack(event) {
     if (event.candidateSlot >= FIRST_ATTACK_SLOT && event.candidateSlot <= LAST_ATTACK_SLOT) return true;
     const id = event.candidateSourceNetId;
@@ -295,6 +314,16 @@ export class DamageLive {
     let cached = this.attackHashes.get(id);
     if (cached?.model !== model) this.attackHashes.set(id, cached = { model, hashes: basicAttackHashes(model) });
     return cached.hashes.has(event.candidateHash);
+  }
+  // Some attacks are labelled with the ability or item that fired them.
+  // Keep the original label in the damage breakdown, but scale the attack
+  // itself with AD and crit in the shop comparison.
+  penetrationGroup(event, key) {
+    const source = this.sourceNames.label(key);
+    if (source.group === 'item' && source.name === this.sourceNames.items.get(3085)) return 'attack';
+    if (source.group === 'ability' && source.slot === 'P' && this.sourceNames.model?.toLowerCase() === 'xayah') return 'attack';
+    if ((source.group === 'ability' || source.group === 'other') && this.isBasicAttack(event)) return 'attack';
+    return source.group;
   }
   // Champion object IDs to teams, from the roster or from spectator stat blocks.
   setTeamIds(teams) {
@@ -428,12 +457,14 @@ export class DamageLive {
       const time = this.gameTimeAt(event.time, 5000);
       if (time === null || time < 0) { this.clockLoss = true; continue; }
       try {
+        const ability = incoming ? null : sourceKey(event);
         const added = this.tracker.add({ id: event.id, time: Math.max(this.tracker.lastTime, time), amount: event.candidateAmount,
           packetTime: event.time, incoming, sourceId: String(event.candidateSourceNetId), schools: event.schools,
           targetKind: 'unclassified', targetId: event.candidateTargetNetId,
-          ability: incoming ? null : sourceKey(event), ...(incoming && this.isBasicAttack(event) && { attack: true }) });
+          ability, ...(incoming && this.isBasicAttack(event) && { attack: true }) });
         if (added && !incoming) {
-          this.penetration.recordHit({ targetId: event.candidateTargetNetId, schools: event.schools, extraAmount: event.extraAmount });
+          this.penetration.recordHit({ targetId: event.candidateTargetNetId, schools: event.schools, extraAmount: event.extraAmount,
+            group: this.penetrationGroup(event, ability) });
         }
       } catch { this.clockLoss = true; }
     }
@@ -675,7 +706,7 @@ export class DamageLive {
     const deathRecap = !previousDeath && this.deathRecap?.duration != null ? this.deathRecap : undefined;
     const meter = this.tracker.snapshot({ sourceId: String(this.owner), now, target, targetKinds, deathRecap,
       nextFightAfter: this.playerDead ? Infinity : this.respawnedAt, estimateRecap: true,
-      fightTarget: 'champion', fightMarkers: this.fightMarkers });
+      fightTarget: 'champion', fightMarkers: this.fightMarkers, fightCasts: this.fightCasts });
     const targetCoverageIncomplete = !this.heroesKnown && (meter.unclassifiedHits > 0 || this.heroSpawnLoss);
     const incoming = { ...meter.incoming, attackers: this.nameParties(meter.incoming.attackers, 'Unidentified attackers') };
     const dealt = { ...meter.dealt, targets: this.nameParties(meter.dealt.targets, 'Unidentified targets') };

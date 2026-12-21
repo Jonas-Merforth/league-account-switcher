@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DamageRecorder } from './damageRecorder.js';
 import { DamageLive } from './damageLive.js';
+import { DamageHistory, withCapturedSources } from './damageHistory.js';
 import { pruneStaleCaptures } from './damageTemporaryFiles.js';
 
 test('recorder retains timing and roster without treating snapshots as damage', async () => {
@@ -508,4 +509,58 @@ test('the team card adds the live estimate to the spectator totals and keeps the
     recorder.matchTeam = { source: 'matchHistory', identified: true, teams: [] };
     assert.deepEqual(recorder.teamSnapshot(), { source: 'matchHistory', identified: true, teams: [], state: 'final' });
   } finally { await recorder.shutdown(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a breakdown stays visible when League rounds differently or skips building hits', () => {
+  const sources = [{ name: 'Q ability', amount: 1000 }];
+  const official = { total: 50_000, types: { physical: 40_000, magic: 10_000, true: 0 }, sources: [] };
+  const capture = (physical, magic) => ({ total: physical + magic, types: { physical, magic, true: 0 }, sources });
+  const rounded = withCapturedSources(official, capture(40_001, 9_999.7));
+  assert.deepEqual(rounded.sources, sources);
+  assert.equal(rounded.sourcesTotal, undefined);
+  const building = withCapturedSources(official, capture(42_000, 10_000.4));
+  assert.deepEqual(building.sources, sources);
+  assert.equal(building.sourcesTotal, 52_000.4);
+  assert.equal(building.total, 50_000);
+  const partial = withCapturedSources(official, capture(30_000, 10_000));
+  assert.deepEqual(partial.sources, []);
+  assert.equal(partial.sourcesUnavailable, true);
+});
+
+test('a game saved without its breakdown recovers it from the saved capture', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'las-breakdown-'));
+  try {
+    const id = '2026-12-21T17-50-45.625Z-4713dce6';
+    fs.mkdirSync(path.join(root, id));
+    const sources = [{ name: 'Q ability', amount: 1050 }];
+    const types = { physical: 1000, magic: 0, true: 0 };
+    fs.writeFileSync(path.join(root, id, 'summary.json'), JSON.stringify({ samples: 10, matchKey: 'match',
+      meter: { total: { total: 1040, types: { ...types, physical: 1040 }, sources } },
+      matchTotals: { all: { total: 1000, types, sources: [], sourcesUnavailable: true } } }));
+    const all = new DamageHistory(root).read(id, 'all').matchTotals.all;
+    assert.deepEqual(all.sources, sources);
+    assert.equal(all.total, 1000);
+    assert.equal(all.sourcesTotal, 1040);
+    assert.equal(all.sourcesUnavailable, false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('saved ARAM games drop the lanes Match History made up', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'las-lanes-'));
+  try {
+    const history = new DamageHistory(root);
+    const read = (second, extra, positions) => {
+      const id = `2026-12-21T17-50-${second}.625Z-4713dce6`;
+      fs.mkdirSync(path.join(root, id));
+      const players = positions.map((position) => ({ gold: 1, position }));
+      fs.writeFileSync(path.join(root, id, 'summary.json'), JSON.stringify({ samples: 10, ...extra,
+        gold: { source: 'matchHistory', identified: true, teams: [{ side: 'ally', players }] } }));
+      return history.read(id).gold.teams[0].players.map((player) => player.position);
+    };
+    const mixed = ['TOP', 'TOP', 'BOTTOM'], crowded = ['TOP', 'TOP', 'TOP'], lanes = ['TOP', 'JUNGLE', 'MIDDLE'];
+    assert.deepEqual(read('01', { healing: { aram: true } }, mixed), [null, null, null]);
+    assert.deepEqual(read('02', {}, crowded), [null, null, null]);
+    assert.deepEqual(read('03', {}, lanes), lanes);
+    assert.deepEqual(read('04', { healing: { aram: false } }, mixed), mixed);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

@@ -144,6 +144,8 @@ export function teamRankings(state) {
         : tied ? rows[index - 1].place : index + 1;
     });
     const place = rows.find((row) => row.you)?.place || 0;
-    return { ...stat, rows, place, of: rows.length };
+    // ARAM has no lanes, so the stat can never fill in.
+    const hidden = stat.id === 'lane' && matchups.rows.length > 0 && !matchups.hasLanes;
+    return { ...stat, rows, place, of: rows.length, hidden };
   });
 }

@@ -216,6 +216,9 @@ test('goldFromMatch fixes LCU Match History tagging Top laners as JUNGLE', () =>
     ['Bot', 'Jinx', 'Caitlyn'],
     ['Sup', 'Thresh', 'Lulu']
   ]);
+  // The same guessed lanes mean nothing in ARAM.
+  const aram = goldFromMatch({ ...match, mapId: 12, gameMode: 'KIWI', queueId: 2400 }, { playerId: 'Ahri#EUW' });
+  assert.equal(pairGoldMatchups(aram.teams).hasLanes, false);
 });
 
 test('reads goldEarned and goldSpent from hero stat vectors and rejects invalid values safely', () => {

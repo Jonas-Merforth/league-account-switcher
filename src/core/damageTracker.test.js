@@ -115,6 +115,91 @@ test('incoming champion hits advance the live fight clock without adding outgoin
   assert.equal(expired.fights[0].duration, 19);
 });
 
+test('other incoming damage can connect champion exchanges without starting fights on its own', () => {
+  const t = new DamageTracker({ fightGap: 10 });
+  const state = { sourceId: '1', estimateRecap: true, fightTarget: 'champion',
+    targetKinds: new Map([[2, 'champion']]) };
+  const incoming = (time) => t.add(hit(String(time), time, 15, {
+    incoming: true, sourceId: '3', targetId: 1, packetTime: time * 1000 }));
+  incoming(1);
+  incoming(11);
+  assert.deepEqual(t.snapshot({ ...state, now: 12 }).fights, []);
+  t.add(hit('attack', 14, 80, { sourceId: '1', targetId: 2, packetTime: 14000 }));
+  incoming(22);
+  t.add(hit('farm', 23, 90, { sourceId: '1', targetId: 3, targetKind: 'unclassified', packetTime: 23000 }));
+  const quiet = t.snapshot({ ...state, now: 25 });
+  assert.equal(quiet.fights[0].active, false);
+  assert.equal(quiet.fights[0].start, 11);
+  const marker = { time: 30, packetTime: 30000 };
+  const joined = t.snapshot({ ...state, now: 31, fightMarkers: [marker] });
+  assert.equal(joined.fights.length, 1);
+  assert.equal(joined.fights[0].duration, 20);
+  assert.equal(joined.fights[0].total, 80);
+  assert.equal(joined.total.total, 170);
+  assert.equal(joined.incoming.total, 45);
+});
+
+test('incoming prelude cannot clear a recap or reach back through respawn', () => {
+  const t = new DamageTracker();
+  const state = { sourceId: '1', estimateRecap: true, now: 28,
+    deathRecap: { time: 20000, duration: 12.34 }, nextFightAfter: 24000 };
+  for (const time of [19, 25]) {
+    t.add(hit(String(time), time, 10, { incoming: true, sourceId: '3', targetId: 1, packetTime: time * 1000 }));
+  }
+  assert.equal(t.snapshot(state).deathRecap.duration, 12.34);
+  const next = t.snapshot({ ...state, fightMarkers: [{ time: 27, packetTime: 27000 }] });
+  assert.equal(next.deathRecap, null);
+  assert.equal(next.fights.at(-1).start, 25);
+});
+
+test('long fights start on the first event still inside the rolling recap window', () => {
+  const t = new DamageTracker();
+  for (const time of [5, 12, 21, 30, 39, 48, 54]) t.add(hit(String(time), time, 10));
+  const latest = (now) => t.snapshot({ sourceId: 'me', estimateRecap: true, now }).fights.at(-1);
+  assert.equal(latest(55).duration, 43);
+  assert.equal(latest(57).total, 60);
+  assert.equal(latest(57.1).start, 21);
+  assert.equal(latest(57.1).total, 50);
+});
+
+test('an ultimate or summoner spell opens the fight like Death Recap', () => {
+  const t = new DamageTracker({ fightGap: 10 });
+  const add = (time, sourceId, targetId, amount = 10) => t.add(hit(`${time}`, time, amount, { sourceId: String(sourceId), targetId,
+    incoming: targetId === 1, packetTime: time * 1000 }));
+  const cast = (time, sourceId) => ({ time, sourceId, packetTime: time * 1000 });
+  const state = { sourceId: '1', estimateRecap: true, fightTarget: 'champion', now: 52,
+    targetKinds: new Map([[2, 'champion'], [3, 'champion'], [4, 'champion']]) };
+  const latest = (fightCasts, extra = {}) => t.snapshot({ ...state, ...extra, fightCasts }).fights.at(-1);
+  add(27, 1, 2, 70);
+  add(34, 2, 1);
+  add(46, 1, 3, 40);
+  add(50, 2, 1);
+  assert.equal(latest([]).start, 46);
+  // The caster hits the player later, so its spell counts and the player's
+  // hits since then count towards the total. The spell does not link the
+  // earlier fight, even though that one ended seconds before.
+  assert.equal(latest([cast(35, 2)]).start, 35);
+  assert.equal(latest([cast(35, 2)]).total, 40);
+  assert.equal(latest([cast(26.5, 2)]).total, 110);
+  assert.equal(latest([cast(40, 1)]).start, 40);
+  // An enemy who never lands a hit, or a cast over 20 seconds earlier, does not.
+  assert.equal(latest([cast(35, 4)]).start, 46);
+  assert.equal(latest([cast(25.9, 2)]).start, 46);
+  // Nor does a cast from before the respawn.
+  const respawn = { deathRecap: { time: 36000, duration: 5 }, nextFightAfter: 42000 };
+  assert.equal(latest([cast(41, 2)], respawn).start, 46);
+  assert.equal(latest([cast(43, 2)], respawn).start, 43);
+});
+
+test('a cast cannot stretch the fight past the 45-second recap limit', () => {
+  const t = new DamageTracker({ fightGap: 10 });
+  for (const time of [30, 38, 46, 54, 62, 68]) t.add(hit(String(time), time, 10));
+  const latest = (time) => t.snapshot({ sourceId: 'me', estimateRecap: true, now: 70,
+    fightCasts: [{ time, sourceId: 'me', packetTime: time * 1000 }] }).fights.at(-1);
+  assert.equal(latest(24).start, 30);
+  assert.equal(latest(26).start, 26);
+});
+
 test('damage taken is split by attacker and school and counts every source like League', () => {
   const t = new DamageTracker();
   const taken = (id, time, sourceId, schools, extra = {}) => hit(id, time,
@@ -192,7 +277,8 @@ test('the live estimate caps its damage window and switches out of recap on inco
     t.add(hit(String(time), time, 10, { sourceId: '1', targetId: 2, packetTime: time * 1000 }));
   }
   const active = t.snapshot({ ...state, now: 55 }).fights.at(-1);
-  assert.equal(active.duration, 45);
+  assert.equal(active.start, 12);
+  assert.equal(active.duration, 43);
   assert.equal(active.total, 70);
   const deathRecap = { time: 55000, duration: 41 };
   t.add(hit('late', 56, 10, { sourceId: '1', targetId: 2, packetTime: 56000 }));

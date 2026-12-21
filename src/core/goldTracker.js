@@ -712,6 +712,8 @@ export class GoldTracker {
 export function goldFromMatch(match, { roster, playerId, championNames } = {}) {
   const identities = new Map((match?.participantIdentities || []).map(({ participantId, player }) => [participantId, matchPlayerIds(player)]));
   const localId = playerId?.toLowerCase();
+  // Match History still guesses a lane for everyone in ARAM.
+  const laneless = isAramGame({ gameMode: match?.gameMode, mapNumber: match?.mapId });
   const rows = [];
   for (const participant of match?.participants || []) {
     const stats = participant?.stats;
@@ -728,7 +730,7 @@ export function goldFromMatch(match, { roster, playerId, championNames } = {}) {
       ? LANE_ORDER[(participant.participantId - 1) % 5] : null;
     const directPos = normalizePosition(participant.teamPosition || participant.individualPosition || rosterPlayer?.position);
     const timelinePos = normalizePosition(null, participant.timeline);
-    const position = directPos || (timelinePos === 'JUNGLE' && assignedSlot === 'TOP' ? 'TOP' : timelinePos) || assignedSlot;
+    const position = laneless ? null : directPos || (timelinePos === 'JUNGLE' && assignedSlot === 'TOP' ? 'TOP' : timelinePos) || assignedSlot;
     const amount = (key) => Number.isSafeInteger(stats[key]) && stats[key] >= 0 ? stats[key] : 0;
     rows.push({
       name: name?.slice(0, 40) || 'Unidentified champion',

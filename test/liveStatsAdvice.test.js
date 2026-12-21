@@ -4,7 +4,7 @@ import { HealingTracker, antiHealAdvice, healedBack, healingReceived } from '../
 import { DamageLive } from '../src/core/damageLive.js';
 import { DamageTracker } from '../src/core/damageTracker.js';
 import { basicAttackHashes, elfHash } from '../src/core/damageSources.js';
-import { antiHealMessage, antiShieldMessage } from '../src/renderer/damagePanel.js';
+import { antiHealMessage, antiShieldMessage, penetrationMessage } from '../src/renderer/damagePanel.js';
 
 test('anti-heal looks at healing received, so the healed carry is flagged and the enchanter is a team healer', () => {
   const players = [
@@ -194,4 +194,18 @@ test('the Serpent’s Fang banner quotes the cut for whoever should buy it', () 
   assert.match(plain(antiShieldMessage({ ...base, forTeammateReason: 'melee' }, true)).text, /~50% shield cut/);
   assert.match(plain(antiShieldMessage({ ...base, forTeammateReason: 'ap' }, true)).text, /~35%–50% shield cut/);
   assert.match(plain(antiShieldMessage({ ...base, forTeammate: false, forTeammateReason: null }, true)).text, /~35% shield cut/);
+});
+
+test('finished games word the advice as a look back', () => {
+  const heal = { recommended: true, healers: [{ name: 'Soraka', share: .4 }] };
+  assert.match(antiHealMessage(heal, true).text, /has a Wounds item yet\.$/);
+  assert.match(antiHealMessage(heal, false).text, /^Soraka was healed back 40\s?% .* had a Wounds item\.$/);
+
+  const next = { kind: 'percent-pen', tone: 'warn', title: 'Void Staff first', text: 'Est. total damage · Void Staff +36% vs Rabadon’s +19%' };
+  assert.equal(penetrationMessage(next, true).title, 'Void Staff first');
+  assert.equal(penetrationMessage(next, false).title, 'Final build · Void Staff first');
+  const owned = { kind: 'owned', tone: 'ok', title: 'Your penetration', text: 'Void Staff adds +20% magic dmg right now · +155 bonus dmg so far.' };
+  assert.deepEqual(penetrationMessage(owned, false),
+    { tone: 'ok', title: 'Your penetration', text: 'Void Staff added +20% magic dmg at the end · +155 bonus dmg.' });
+  assert.equal(penetrationMessage(null, false), null);
 });

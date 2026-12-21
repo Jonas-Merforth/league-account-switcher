@@ -247,7 +247,7 @@
         <ol class="damage-breakdown"></ol>
         <button class="damage-link damage-more hidden" type="button" aria-expanded="false"></button>
         <p class="damage-empty">No champion fight yet.</p>
-        <footer class="damage-card-foot"><label for="damageFightGap">New fight after <input id="damageFightGap" type="number" min="1" max="60" step="1" value="10"> s without champion hits</label></footer>
+        <footer class="damage-card-foot"><label for="damageFightGap" title="Only affects the live estimate. League supplies the fight time when a Death Recap arrives.">New fight after <input id="damageFightGap" type="number" min="1" max="60" step="1" value="10"> s without combat</label></footer>
       </article>
       <article id="damageTeam" class="damage-card">
         <header class="damage-card-head">
@@ -271,7 +271,7 @@
         </header>
         <div class="damage-controls">
           <div class="damage-seg" role="radiogroup" aria-label="Gold view">
-            <label title="Compare every opposing lane side by side, plus the total team gold bar."><input type="radio" name="goldView" value="team" checked><span>All lanes</span></label>
+            <label title="Compare every opposing lane side by side, plus the total team gold bar."><input type="radio" name="goldView" value="team" checked><span>All players</span></label>
             <label title="Keep the team gold bar on top and show only you against your lane opponent."><input type="radio" name="goldView" value="compact"><span>Compact</span></label>
           </div>
         </div>
@@ -372,9 +372,10 @@
         <p>Windows asks for administrator permission when you start tracking. Use Tracked game to reopen saved games.</p>
         <p id="damageRetentionDetails"></p>
         <p>Damage is counted the way League counts it, including overkill, so totals match the end-of-game stats.</p>
+        <p>Latest fight follows the rules behind League’s Death Recap, up to 45 seconds back. Hits less than 10 seconds apart belong to the same fight, and other damage you take can connect two exchanges. An ultimate or summoner spell used up to 20 seconds before the first hit starts the fight early. Only your damage to champions counts toward the total. When League sends a Death Recap, its fight time replaces the estimate.</p>
         <p>Full match compares everyone at the same spectator timestamp and uses Match History after the game. Takedowns updates from your own client when a champion dies. It adds the damage League credits to each assister and the killer’s final hit. Other hits by the killer and fights where the target survives are outside that subtotal.</p>
         <p>Healing &amp; shields counts every heal League reports for all ten champions and estimates damage absorbed by shields during combat. Each Healing row shows what that champion received, from itself and from teammates. Anti-heal triggers when an enemy is healed back at least a fifth of the damage they take in champion fights, or heals teammates heavily. Once your team owns a Wounds item, the card estimates how much of the enemy’s fight healing it covered. Serpent’s Fang advice uses mode-aware team and carry shield share thresholds.</p>
-        <p>Penetration reads every visible enemy’s live Armor and Magic Resist and compares % Pen and Lethality / Flat Magic Pen against your actual damage split and targets, or shows how much bonus damage your current pen is giving you. The headline is the gain on all of your damage; each enemy row is the gain on the damage type shown.</p>
+        <p>Penetration shows how much damage penetration alone adds against enemies you’ve seen. The headline covers your total damage and each row covers the selected damage type. Once you own a finished item, the advice compares your next one using your stats, components and mix of attacks and spells. An item you have already half paid for comes first, and tanks get no item advice. Hover for remaining costs and the equivalent AD or AP. Spell scaling is approximate, so close calls are marked.</p>
         <p>Damage taken splits damage types for enemy champions only, and shows at the bottom how much of their damage came from basic attacks. Team ranking compares you with your teammates on stats built from the Team damage, Gold and Healing cards.</p>
         <p>Gold tracks your own total directly from your live gold and items, estimates other players from passive income, CS, kills, assists, objectives and visible items, and updates retroactively from League’s spectator feed (then Match History after the match).</p>
         <p id="damageRecordingDetails" class="damage-about-meta"></p>

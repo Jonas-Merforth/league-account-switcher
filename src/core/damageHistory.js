@@ -3,6 +3,9 @@ import path from 'node:path';
 import { DAMAGE_SESSION_ID } from './damageIpCapture.js';
 import { fillFinalChampionNames } from './damageTeam.js';
 
+const ROUNDING = 2;
+const CLOSE_CAPTURE = 0.05;
+
 function recordedGame(summary) {
   return !!summary.gameStartedAt || summary.samples > 0;
 }
@@ -88,12 +91,22 @@ export class DamageHistory {
       if (summary?.gold?.source === 'matchHistory' && !summary.gold.identified) {
         summary.gold = fillFinalChampionNames(summary.gold, savedRoster);
       }
+      if (summary?.gold) summary.gold = withoutFalseLanes(summary.gold, summary.healing?.aram);
       this.cached = { id, summary };
     }
     const summary = this.cached.summary;
     if (!summary) return null;
     const { scopes, roster, ...view } = summary;
     if (target === 'champion') Object.assign(view, scopes?.champion || legacyChampionView(view));
+    // Older versions dropped the breakdown over small differences. The capture is
+    // still saved, so check it again. Older champion views have no sources.
+    if (view.matchTotals) {
+      view.matchTotals = Object.fromEntries(Object.entries(view.matchTotals).map(([scope, official]) => {
+        const captured = (scope === 'champion' ? scopes?.champion : summary)?.meter?.total;
+        return [scope, official.sourcesUnavailable && captured?.sources?.length && captured.beforeRecording == null
+          ? withCapturedSources(official, captured) : official];
+      }));
+    }
     if (view.matchKey && !view.matchTotals) {
       // An early disconnect can exhaust its postgame retries before the game ends.
       if (!this.indexed) this.list();
@@ -111,7 +124,7 @@ export class DamageHistory {
             capture?.meter?.total)];
         }));
         if (final.team?.state === 'final') view.team = final.team;
-        if (final.gold?.state === 'final') view.gold = final.gold;
+        if (final.gold?.state === 'final') view.gold = withoutFalseLanes(final.gold, final.healing?.aram ?? view.healing?.aram);
       }
     }
     return view;
@@ -123,9 +136,26 @@ export function withCapturedSources(official, captured) {
     return { ...official, sources: captured.sources, beforeRecording: captured.beforeRecording,
       breakdownTotal: captured.total };
   }
-  const matches = captured?.total != null && Math.trunc(captured.total) === official.total &&
-    Object.entries(official.types).every(([type, amount]) => Math.trunc(captured.types[type]) === amount);
-  return { ...official, sources: matches ? captured.sources : [], sourcesUnavailable: !matches && official.total > 0 };
+  const near = (limit) => captured?.total != null && Math.abs(captured.total - official.total) <= limit &&
+    Object.entries(official.types).every(([type, amount]) => Math.abs((captured.types[type] || 0) - amount) <= limit);
+  // League rounds each running total, so a full capture can be a point or two off.
+  if (near(ROUNDING)) return { ...official, sources: captured.sources, sourcesUnavailable: false };
+  // League leaves hits on inhibitors and the Nexus out of its total. The
+  // breakdown is still right about where the rest came from.
+  if (near(official.total * CLOSE_CAPTURE)) {
+    return { ...official, sources: captured.sources, sourcesUnavailable: false, sourcesTotal: captured.total };
+  }
+  return { ...official, sources: [], sourcesUnavailable: official.total > 0 };
+}
+
+// Match History guesses lanes in ARAM, and older versions saved them. Games
+// saved without a mode give themselves away with three players in one lane.
+function withoutFalseLanes(gold, aram) {
+  const crowded = (team) => team.players?.some(({ position }) =>
+    position && team.players.filter((player) => player.position === position).length >= 3);
+  if (gold?.source !== 'matchHistory' || !(aram ?? gold.teams?.some(crowded))) return gold;
+  return { ...gold, teams: gold.teams.map((team) => ({ ...team,
+    players: team.players.map((player) => ({ ...player, position: null })) })) };
 }
 
 // Older recordings saved the all-target breakdown and champion-only fights.

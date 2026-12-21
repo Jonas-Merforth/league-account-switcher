@@ -63,6 +63,8 @@ export const protocol16_24 = Object.freeze({
   display: 1268,
   marker: 220,
   replication: 693,
+  // Optional. Without it the fight timer only sees hits and markers.
+  spellCast: 901,
   secondaryTimestamp: true,
   scoreboard: {
     champions: PATCH_16_14_CHAMPION_IDS,

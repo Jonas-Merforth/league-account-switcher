@@ -147,6 +147,7 @@ so port these last. IDs are 16.22, 16.23 and 16.24.
 | Packet | IDs | How to find it on a new build |
 | --- | --- | --- |
 | Combat marker | 979, 503, 220 | A six-byte packet owned only by the ten champions, several thousand per game. Owner, one selector byte, four time bytes. |
+| Spell cast (optional) | 1131, 564, 901 | Owned by the caster. It coincides with the start of many Death Recaps that open before the first hit. Champions cast ultimates and summoner spells in slots 3, 4 and 5, so the slot byte takes few values. The reader in `damageSpellCast16_24.js` steps over the fields before the slot, so port the field order, flag bits and byte tables together. Compare every cast with the native reader, and check that the caster always equals the packet owner. Without `spellCast` in `liveProtocol.js` the fight timer uses hits and markers only. |
 | Unit replication | 952, 309, 693 | An unowned packet about ten times a second, 20 bytes to a few kilobytes. Its vector parses as records of a bank mask, a unit ID and per bank a field mask and length-prefixed payload. |
 
 The estimate also reads three records from the combat-event envelope,

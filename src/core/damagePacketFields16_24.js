@@ -3,6 +3,8 @@ import { decodeCombatBody } from './damageCombatBody.js';
 import { heroStatFields } from './heroStats.js';
 import { unfoldReplicationVector } from './liveReplication.js';
 
+export { decodeSpellCast } from './damageSpellCast16_24.js';
+
 // Verified against the macOS deserializers for 16.24.8469498. The common
 // object ID and decoded stat layouts are shared with 16.22/16.23, while
 // packet 1104 writes its combat body forwards and packet 599 unfolds both

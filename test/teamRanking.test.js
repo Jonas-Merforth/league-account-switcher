@@ -133,6 +133,7 @@ test('lane lead only counts real lane opponents', () => {
   const aram = state();
   for (const group of aram.gold.teams) for (const player of group.players) delete player.position;
   const lane = byId(teamRankings(aram), 'lane');
+  assert.equal(lane.hidden, true);
   assert.equal(lane.rows.length, 0);
   assert.equal(lane.place, 0);
 });

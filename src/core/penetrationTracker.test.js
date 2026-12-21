@@ -159,8 +159,10 @@ test('recommends % Pen, Mortal Reminder, Lethality/Serpent’s Fang, and switche
 
   const squishySnap = tracker.snapshot({ enemies, gameTime: 600 });
   assert.equal(squishySnap.primarySchool, 'physical');
-  assert.equal(squishySnap.advice.kind, 'flat-pen');
+  assert.equal(squishySnap.advice.kind, 'close');
+  assert.match(squishySnap.advice.text, /Serylda’s .* vs Bloodthirster/);
   assert.equal(squishySnap.advice.tone, 'info');
+  assert.ok(squishySnap.schools.physical.flatPenGain > 0.1);
 
   // With anti-shield recommended on squishy enemies, call out Serpent's Fang synergy.
   const fangSnap = tracker.snapshot({ enemies, gameTime: 600, antiShieldRecommended: true });
@@ -209,7 +211,7 @@ test('handles hybrid and true-damage-heavy profiles cleanly', () => {
   assert.equal(hybridSnap.primarySchool, 'hybrid');
   assert.equal(hybridSnap.defaultSchool, 'magic');
   assert.equal(hybridSnap.advice.kind, 'percent-pen');
-  assert.match(hybridSnap.advice.text, /\(~.*\btotal\b.*; up to \+/);
+  assert.match(hybridSnap.advice.text, /total damage from penetration alone/);
   assert.equal(hybridSnap.advice.text.includes(') ('), false);
 
   const trueDmg = new PenetrationTracker();
@@ -291,7 +293,7 @@ test('keeps single-item owned wording and splits % pen vs Lethality/flat pen whe
   const cleaverSnap = cleaver.snapshot({ enemies: [{ id: 1, name: 'Jinx' }], gameTime: 1400 });
   assert.equal(cleaverSnap.currentPen.physical.hasCompleted, false);
   assert.equal(cleaverSnap.advice.kind, 'percent-pen');
-  assert.match(cleaverSnap.advice.title, /% Armor Pen recommended/);
+  assert.match(cleaverSnap.advice.title, /Serylda’s first/);
   assert.doesNotMatch(cleaverSnap.advice.text, /Black Cleaver/);
 });
 
@@ -304,7 +306,7 @@ test('factors Giant Slayer, Infinity Edge timing, Lethality crossover, and LDR v
   assert.ok(grievousWoundsMultiplier(0.35) > 1.15 && grievousWoundsMultiplier(0.35) < 1.17);
 
   // 1) Crit ADC WITHOUT Infinity Edge vs ~100 Armor, 0 bonus HP squishies:
-  //    35% Armor Pen gives +21.2%, which does NOT beat IE (needs >= 28% combined LDR gain).
+  //    Compare expected basic attacks with both complete items.
   const preIe = new PenetrationTracker();
   const adcData = (items, extraStats = {}) => ({
     activePlayer: {
@@ -324,29 +326,31 @@ test('factors Giant Slayer, Infinity Edge timing, Lethality crossover, and LDR v
   preIe.sample(adcData([]));
   preIe.resist({ id: 1, armor: 100, mr: 45, maxHealth: 1850 });
   preIe.resist({ id: 2, armor: 100, mr: 45, maxHealth: 1850 });
-  preIe.recordHit({ targetId: 1, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 2000 });
-  preIe.recordHit({ targetId: 2, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 2000 });
+  preIe.recordHit({ targetId: 1, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 2000, group: 'attack' });
+  preIe.recordHit({ targetId: 2, schools: { physical: 2000, magic: 0, true: 0 }, extraAmount: 2000, group: 'attack' });
   const enemies = [{ id: 1, name: 'Jinx' }, { id: 2, name: 'Lux' }];
   const preIeSquishy = preIe.snapshot({ enemies, gameTime: 1200 });
   assert.equal(preIeSquishy.localBuild.isCritBuilder, true);
   assert.equal(preIeSquishy.localBuild.hasInfinityEdge, false);
-  assert.equal(preIeSquishy.advice, null);
+  assert.equal(preIeSquishy.advice.kind, 'damage-first');
+  assert.equal(preIeSquishy.advice.title, 'Infinity Edge first');
 
-  // Buying Infinity Edge lowers the LDR bar to >= 18% -> now recommends % Pen!
+  // After IE the alternative is raw AD.
   preIe.sample(adcData([{ itemID: 3031, displayName: 'Infinity Edge' }]));
   const postIe = preIe.snapshot({ enemies, gameTime: 1200 });
   assert.equal(postIe.localBuild.hasInfinityEdge, true);
   assert.equal(postIe.advice.kind, 'percent-pen');
+  assert.equal(postIe.advice.comparison.alternatives[0].name, 'Bloodthirster');
 
   // Even WITHOUT IE, heavy bonus HP (+1,200 HP -> +12% Giant Slayer) pushes combined
-  // LDR gain to ~35.7% (>= 28%), beating IE and recommending LDR early!
+  // LDR gain high enough to beat IE.
   preIe.sample(adcData([]));
   preIe.resist({ id: 1, armor: 100, mr: 45, maxHealth: 3100 });
   preIe.resist({ id: 2, armor: 100, mr: 45, maxHealth: 3100 });
   const preIeHp = preIe.snapshot({ enemies, gameTime: 1200 });
   assert.equal(preIeHp.advice.kind, 'percent-pen');
   assert.match(preIeHp.advice.title, /LDR/);
-  assert.match(preIeHp.advice.text, /Giant Slayer/);
+  assert.ok(preIeHp.advice.comparison.pen.gain > preIeSquishy.advice.comparison.alternatives[0].gain);
 
   // 2) LDR vs Mortal Reminder on a tanky team with 1 bruiser healer:
   //    Aatrox (+1,000 bonus HP, 35% healed) + Sejuani (+1,600 bonus HP, 0% healed) -> LDR wins!
@@ -378,7 +382,7 @@ test('factors Giant Slayer, Infinity Edge timing, Lethality crossover, and LDR v
   });
   assert.equal(ldrWins.ldrVsMortal.ldrBeatsMortal, true);
   assert.equal(ldrWins.advice.kind, 'ldr-over-mortal');
-  assert.match(ldrWins.advice.title, /LDR recommended/);
+  assert.match(ldrWins.advice.title, /LDR first/);
 
   // When enemies are lower bonus HP and heavily healed (e.g. Soraka healing both), Mortal wins!
   vsMortal.resist({ id: 1, armor: 110, mr: 50, bonusHealth: 300 });
@@ -395,9 +399,10 @@ test('factors Giant Slayer, Infinity Edge timing, Lethality crossover, and LDR v
   assert.equal(mortalWins.ldrVsMortal.ldrBeatsMortal, false);
   assert.equal(mortalWins.advice.kind, 'mortal-reminder');
   // Mortal Reminder is quoted with its own 30% Armor Pen and gain, without LDR's Giant Slayer.
-  assert.match(mortalWins.advice.text, /^Mortal Reminder’s 30% Armor Pen adds \+/);
+  assert.match(mortalWins.advice.text, /Mortal Reminder \+/);
   assert.doesNotMatch(mortalWins.advice.text, /35%|Giant Slayer\)?\.$|, \+\d+% Giant Slayer/);
   const mortalGain = mortalWins.schools.physical.mortalPenGain;
+  assert.ok(Math.abs(mortalWins.advice.comparison.pen.gain - ((1 + 35 / 360) * (1 + mortalGain) - 1)) < 1e-9);
   assert.ok(mortalGain > 0 && mortalGain < mortalWins.schools.physical.pctPenGain);
 
   // Without crit, Giant Slayer never makes LDR the pick over Mortal Reminder.
@@ -466,10 +471,10 @@ test('factors Giant Slayer, Infinity Edge timing, Lethality crossover, and LDR v
   lwMalph.resist({ id: 2, armor: 124, mr: 65, bonusHealth: 848 });
   lwMalph.resist({ id: 3, armor: 74, mr: 47, bonusHealth: 73 });
   lwMalph.resist({ id: 4, armor: 80, mr: 46, bonusHealth: 233 });
-  lwMalph.recordHit({ targetId: 1, schools: { physical: 400, magic: 0, true: 0 }, extraAmount: 1900 });
-  lwMalph.recordHit({ targetId: 2, schools: { physical: 980, magic: 0, true: 0 }, extraAmount: 1000 });
-  lwMalph.recordHit({ targetId: 3, schools: { physical: 7340, magic: 0, true: 0 }, extraAmount: 4400 });
-  lwMalph.recordHit({ targetId: 4, schools: { physical: 4907, magic: 0, true: 0 }, extraAmount: 3200 });
+  lwMalph.recordHit({ group: 'attack', targetId: 1, schools: { physical: 400, magic: 0, true: 0 }, extraAmount: 1900 });
+  lwMalph.recordHit({ group: 'attack', targetId: 2, schools: { physical: 980, magic: 0, true: 0 }, extraAmount: 1000 });
+  lwMalph.recordHit({ group: 'attack', targetId: 3, schools: { physical: 7340, magic: 0, true: 0 }, extraAmount: 4400 });
+  lwMalph.recordHit({ group: 'attack', targetId: 4, schools: { physical: 4907, magic: 0, true: 0 }, extraAmount: 3200 });
   const lwSnap = lwMalph.snapshot({
     enemies: [
       { id: 1, name: 'Malphite' },
@@ -486,7 +491,7 @@ test('factors Giant Slayer, Infinity Edge timing, Lethality crossover, and LDR v
   assert.equal(lwSnap.currentPen.physical.hasComponent, true);
   assert.equal(lwSnap.advice.kind, 'percent-pen');
   assert.match(lwSnap.advice.title, /Finish.*LDR/);
-  assert.match(lwSnap.advice.text, /Malphite/);
+  assert.equal(lwSnap.advice.comparison.topTarget, 'Malphite');
 
   // 5) Hybrid Terminus sums both physical and magic bonus damage in the owned banner.
   const terminus = new PenetrationTracker();
@@ -511,4 +516,218 @@ test('factors Giant Slayer, Infinity Edge timing, Lethality crossover, and LDR v
   assert.equal(termSnap.primarySchool, 'hybrid');
   assert.equal(termSnap.advice.kind, 'owned');
   assert.match(termSnap.advice.text, /Terminus.*physical.*magic/);
+});
+
+function purchase({ stats, inventory = [], armor = 100, mr = 100, bonusHealth = 0, hits, items }) {
+  const tracker = new PenetrationTracker();
+  if (items) tracker.setCatalog(penItemCatalog(items));
+  tracker.sample({
+    activePlayer: { riotId: 'local', championStats: stats },
+    allPlayers: [{ riotId: 'local', items: inventory.map(itemID => ({ itemID })) }]
+  });
+  tracker.resist({ id: 1, armor, mr, bonusHealth });
+  for (const [group, schools] of hits) tracker.recordHit({ targetId: 1, group, schools });
+  return tracker.snapshot({ enemies: [{ id: 1, name: 'Target' }], gameTime: 960 });
+}
+
+const near = (value, expected) => assert.ok(Math.abs(value - expected) < 1e-8, `${value} vs ${expected}`);
+
+test('one-item carry switches from IE to LDR, including the damage per gold crossover', () => {
+  const build = { stats: { attackDamage: 150, critChance: 25, critDamage: 200 }, hits: [['attack', { physical: 5000 }]] };
+  const low = purchase(build).advice;
+  assert.equal(low.title, 'Infinity Edge first');
+  // Expected damage of a volley, averaging crit and noncrit attacks separately.
+  const volley = (ad, crits, multiplier, armor) => ((4 - crits) * ad + crits * ad * multiplier) * 100 / (100 + armor);
+  const before = volley(150, 1, 2, 100);
+  near(low.comparison.pen.gain, volley(185, 2, 2, 65) / before - 1);
+  near(low.comparison.alternatives[0].gain, volley(225, 2, 2.3, 100) / before - 1);
+  near(low.comparison.alternatives[1].gain, 80 / 150);
+  near(low.comparison.equivalent, 150 * low.comparison.pen.gain);
+  near(low.comparison.penEquivalent, 150 * (200 / 165 - 1));
+  assert.equal(purchase({ ...build, armor: 200 }).advice.kind, 'tradeoff');
+  assert.equal(purchase({ ...build, armor: 300 }).advice.title, 'LDR first');
+  assert.equal(purchase({ ...build, armor: 150, bonusHealth: 1500 }).advice.title, 'LDR first');
+});
+
+test('only attacks scale with crit, capped at 100%, and procs still benefit from pen', () => {
+  const snap = purchase({
+    stats: { attackDamage: 200, critChance: .9, critDamage: 1.8, physicalLethality: 20 },
+    hits: [['attack', { physical: 3000 }], ['ability', { physical: 2000, true: 2000 }], ['item', { physical: 1000 }]]
+  });
+  const { pen, alternatives } = snap.advice.comparison;
+  const raw = 3000 * (235 / 200) * 1.8 / 1.72 + 2000 * 335 / 300 + 1000;
+  near(pen.gain, (raw * 180 / 145 + 2000) / 8000 - 1);
+  near(alternatives[0].gain, (3000 * (275 / 200) * 2.1 / 1.72 + 2000 * 375 / 300 + 3000) / 8000 - 1);
+});
+
+test('Void vs Deathcap changes with MR, flags ratio-sensitive results and scales only magic spell damage with AP', () => {
+  const build = { stats: { abilityPower: 200 }, hits: [['ability', { magic: 5000 }]] };
+  assert.equal(purchase({ ...build, mr: 35 }).advice.title, 'Rabadon’s first');
+  assert.equal(purchase(build).advice.kind, 'close');
+  assert.equal(purchase({ ...build, mr: 150 }).advice.title, 'Void Staff first');
+  const snap = purchase({
+    stats: { abilityPower: 200, magicPenetrationFlat: 15 },
+    hits: [['ability', { magic: 5000, true: 1000 }], ['rune', { magic: 1000 }], ['attack', { physical: 1000 }]]
+  });
+  const { pen, alternatives } = snap.advice.comparison;
+  near(pen.gain, ((5000 * 595 / 500 + 1000) * 185 / 145 + 2000) / 8000 - 1);
+  near(alternatives[0].gain, 5000 / 8000 * ((200 + 130) * 1.3 - 200) / 500);
+});
+
+test('uses live shop data and consumes owned ingredients once, preserving independent % pen', () => {
+  const items = [
+    { id: 3031, description: '<stats><attention>80</attention> Attack Damage<br>20% Critical Strike Chance<br>35% Critical Strike Damage</stats>', priceTotal: 3600 },
+    { id: 3089, description: '<stats>140 AP</stats>Increases your total Ability Power by 35%', priceTotal: 3700 },
+    { id: 3135, description: '<stats>100 Ability Power<br>45% Magic Penetration</stats>' },
+    { id: 3175, description: '<stats>20 Magic Penetration<br>8% Magic Penetration</stats>' }
+  ];
+  const adc = purchase({ items, stats: { attackDamage: 200, critChance: .45, armorPenetrationPercent: .82 * .8 },
+    inventory: [3035, 6670, 1038], hits: [['attack', { physical: 5000 }]] });
+  const { pen, alternatives } = adc.advice.comparison;
+  assert.equal(pen.gold, 550);
+  assert.equal(pen.ad, 0);
+  near(pen.crit, .05);
+  near(pen.gain, (1.50 / 1.45) * 165.6 / 152 - 1);
+  const ie = alternatives.find(option => option.name === 'Infinity Edge');
+  assert.equal(ie.gold, 2300);
+  near(ie.gain, (240 / 200) * (1 + .65 * 1.35) / 1.45 - 1);
+
+  const mage = purchase({ items, stats: { abilityPower: 300, magicPenetrationPercent: .87 * .92 },
+    inventory: [3175, 4630, 1058, 1058], hits: [['ability', { magic: 5000 }]] });
+  const voidStaff = mage.advice.comparison.pen;
+  assert.equal(voidStaff.gold, 1900);
+  near(voidStaff.gain, (675 / 600) * (100 + 87 * .92) / (100 + 55 * .92) - 1);
+  const cap = mage.advice.comparison.alternatives[0];
+  assert.equal(cap.gold, 1300);
+  near(cap.gain, (310 * 1.35 - 300) / 600);
+  assert.ok(!penItemCatalog(items).magicComponentIds.includes(3175));
+});
+
+test('owned Deathcap amplifies new AP once and changes the alternative to equal-gold AP', () => {
+  const snap = purchase({ stats: { abilityPower: 520 }, inventory: [3089], hits: [['ability', { magic: 5000 }]] });
+  const { pen, alternatives, equivalent } = snap.advice.comparison;
+  assert.equal(alternatives[0].name, '150 AP');
+  near(alternatives[0].gain, 150 * 1.3 / 820);
+  near(pen.gain, (1 + 95 * 1.3 / 820) * 200 / 160 - 1);
+  near(equivalent, pen.gain * 820 / 1.3);
+});
+
+test('preserves the correlation between armored targets and crit attacks', () => {
+  const t = new PenetrationTracker();
+  t.sample({ activePlayer: { championStats: { attackDamage: 200, critChance: .5 } } });
+  t.resist({ id: 1, armor: 300 });
+  t.resist({ id: 2, armor: 0 });
+  t.recordHit({ targetId: 1, group: 'attack', schools: { physical: 2000 } });
+  t.recordHit({ targetId: 2, group: 'ability', schools: { physical: 2000 } });
+  const snap = t.snapshot({ enemies: [{ id: 1, name: 'Tank' }, { id: 2, name: 'Carry' }] });
+  const attack = 235 / 200 * 1.75 / 1.5;
+  const spell = 335 / 300;
+  // Each target gets 700 points of prior damage, split 50/50.
+  near(snap.advice.comparison.pen.gain,
+    ((2350 * attack + 350 * spell) * 400 / 295 + 350 * attack + 2350 * spell) / 5400 - 1);
+});
+
+test('damage before seeing the target’s armor does not apply current pen twice', () => {
+  const t = new PenetrationTracker();
+  t.sample({ activePlayer: { championStats: { armorPenetrationPercent: .8, physicalLethality: 10 } } });
+  t.recordHit({ targetId: 1, schools: { physical: 1000 }, extraAmount: 700 });
+  t.resist({ id: 1, armor: 100 });
+  const snap = t.snapshot({ enemies: [{ id: 1, name: 'Target' }] });
+  near(snap.schools.physical.pctPenExtraDmg, 1000 * (170 / 142 - 1));
+});
+
+// Shop entries with League's categories, which reveal what a build is about.
+const SHOP = [
+  { id: 1036, priceTotal: 350, to: [1053], categories: ['Damage'] },
+  { id: 1018, priceTotal: 600, to: [3031], categories: ['CriticalStrike'] },
+  { id: 1037, priceTotal: 875, to: [3031], categories: ['Damage'] },
+  { id: 1038, priceTotal: 1300, to: [3031], categories: ['Damage'] },
+  { id: 1042, priceTotal: 250, to: [3085], categories: ['AttackSpeed'] },
+  { id: 1053, priceTotal: 900, from: [1036], to: [3072], categories: ['Damage', 'LifeSteal'] },
+  { id: 1058, priceTotal: 1200, to: [3089], categories: ['SpellDamage'] },
+  { id: 3123, priceTotal: 800, to: [3033], categories: ['Damage'] },
+  { id: 3006, priceTotal: 1100, to: [], categories: ['Boots', 'AttackSpeed'] },
+  { id: 3032, priceTotal: 3000, to: [], categories: ['Damage', 'CriticalStrike', 'AttackSpeed'] },
+  { id: 3085, priceTotal: 2650, to: [], categories: ['CriticalStrike', 'AttackSpeed'] },
+  { id: 3042, priceTotal: 2900, to: [], categories: ['Damage', 'Mana', 'AbilityHaste'] },
+  { id: 3031, priceTotal: 3500, from: [1038, 1037, 1018], to: [], categories: ['Damage', 'CriticalStrike'] },
+  { id: 3072, priceTotal: 3400, to: [], categories: ['Damage', 'LifeSteal'] },
+  { id: 3084, priceTotal: 3000, to: [], categories: ['Health', 'HealthRegen'] },
+  { id: 6653, priceTotal: 3000, to: [], categories: ['SpellDamage', 'Health'] },
+  { id: 6655, priceTotal: 2750, to: [], categories: ['SpellDamage', 'Mana'] },
+  { id: 228002, priceTotal: 6000, to: [], categories: ['Armor', 'SpellDamage', 'Active'],
+    description: '<stats>300 Ability Power<br>50 Armor</stats>Increases your total <scaleAP>Ability Power by 50% (0)</scaleAP>.' }
+].map(item => ({ description: '', ...item }));
+const shopping = (options) => purchase({ items: SHOP, ...options })?.advice;
+
+test('a half-paid item is finished before starting the other one', () => {
+  const adc = { stats: { attackDamage: 200, critChance: .5, attackRange: 550 }, armor: 150, hits: [['ability', { physical: 5000 }]] };
+  assert.equal(shopping({ ...adc, inventory: [3032, 1038] }).title, 'LDR first');
+  // B. F. Sword and Pickaxe fit two items. A crit build wants Infinity Edge.
+  const parts = shopping({ ...adc, inventory: [3032, 1038, 1037] });
+  assert.equal(parts.kind, 'finish-first');
+  assert.equal(parts.title, 'Finish Infinity Edge, then LDR');
+  assert.match(parts.text, /Infinity Edge \+\d+% for 1,325g, then LDR \+\d+%/);
+  assert.equal(parts.comparison.alternatives[0].name, 'Infinity Edge');
+  // A Vampiric Scepter settles it for Bloodthirster.
+  assert.equal(shopping({ ...adc, inventory: [3032, 1038, 1053] }).title, 'Finish Bloodthirster, then LDR');
+  // Last Whisper commits to the pen item, even when raw damage looks better.
+  const whisper = shopping({ ...adc, armor: 60, inventory: [3032, 3035] });
+  assert.equal(whisper.title, 'Finish LDR');
+  assert.equal(whisper.tone, 'warn');
+  const mage = shopping({ stats: { abilityPower: 400 }, inventory: [6655, 1058, 1058], hits: [['ability', { magic: 5000 }]] });
+  assert.equal(mage.title, 'Finish Rabadon’s, then Void Staff');
+});
+
+test('Executioner’s Calling is finished into Mortal Reminder', () => {
+  const adc = { stats: { attackDamage: 250, critChance: .75, attackRange: 550 }, armor: 250, hits: [['ability', { physical: 5000 }]] };
+  assert.match(shopping({ ...adc, inventory: [3032, 3031] }).title, /^LDR first/);
+  const calling = shopping({ ...adc, inventory: [3032, 3031, 3123] });
+  assert.equal(calling.title, 'Mortal Reminder first · Mortal cuts healing');
+  assert.equal(calling.comparison.pen.gold, 2200);
+});
+
+test('Wooglet’s Witchcap counts as an owned Deathcap with its own bonus', () => {
+  const advice = shopping({ stats: { abilityPower: 1000 }, inventory: [6653, 228002], hits: [['ability', { magic: 5000 }]] });
+  const { pen, alternatives } = advice.comparison;
+  assert.deepEqual(alternatives.map(option => option.name), ['150 AP']);
+  near(alternatives[0].gain, 150 * 1.5 / 1300);
+  near(pen.gain, (1 + 95 * 1.5 / 1300) * 200 / 160 - 1);
+});
+
+test('tanks, first items and proc-heavy damage get no shopping comparison', () => {
+  const magic = [['item', { magic: 3000 }], ['ability', { magic: 4000 }]];
+  assert.equal(shopping({ stats: { abilityPower: 0, attackDamage: 120 }, inventory: [3084], hits: magic }), null);
+  assert.ok(shopping({ stats: { abilityPower: 300, attackDamage: 120 }, inventory: [3084, 6653], hits: magic }).comparison);
+  const marksman = { stats: { attackDamage: 120, critChance: 0, attackRange: 550 }, hits: [['ability', { physical: 5000 }]] };
+  assert.equal(shopping({ ...marksman, inventory: [1038, 1036] }), null);
+  // A ranged champion compares with Infinity Edge until a finished item says otherwise.
+  assert.equal(shopping({ ...marksman, inventory: [3072] }).comparison.pen.name, 'LDR');
+  assert.equal(shopping({ ...marksman, inventory: [3042] }).comparison.pen.name, 'Serylda’s');
+  const procs = shopping({ stats: { attackDamage: 300, attackRange: 150 }, inventory: [3072], armor: 200,
+    hits: [['item', { physical: 4000 }], ['ability', { physical: 3000 }]] });
+  assert.equal(procs.comparison, undefined);
+  assert.match(procs.title, /Armor Pen value/);
+});
+
+test('mixed damage follows the build, and six finished items need a swap', () => {
+  const adc = { stats: { attackDamage: 300, critChance: 1, attackRange: 550 }, armor: 150, mr: 150 };
+  const mixed = shopping({ ...adc, inventory: [3032, 3031], hits: [['attack', { physical: 3000 }], ['ability', { magic: 3000 }]] });
+  assert.equal(mixed.school, 'physical');
+
+  const advise = (inventory) => {
+    const tracker = new PenetrationTracker();
+    tracker.setCatalog(penItemCatalog(SHOP));
+    tracker.sample({ activePlayer: { riotId: 'local', championStats: adc.stats },
+      allPlayers: [{ riotId: 'local', items: inventory.map((itemID, slot) => ({ itemID, slot })) }] });
+    tracker.resist({ id: 1, armor: 150, mr: 50 });
+    tracker.recordHit({ targetId: 1, group: 'attack', schools: { physical: 5000 } });
+    return tracker.snapshot({ enemies: [{ id: 1, name: 'Target' }], gameTime: 960 }).advice;
+  };
+  const full = advise([3032, 3031, 3085, 3072, 3042, 3006, 3340]);
+  assert.equal(full.kind, 'full-build');
+  assert.equal(full.title, 'Full build · LDR needs a swap');
+  // A Dagger still turns into something, and the trinket slot doesn't count.
+  assert.equal(advise([3032, 3031, 3085, 3072, 1042, 3006, 3340]).kind, 'percent-pen');
+  assert.equal(advise([3032, 3031, 3085, 3072, 3006]).kind, 'percent-pen');
 });

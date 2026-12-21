@@ -419,6 +419,134 @@ live timer was within 3 seconds at 6 of 14 deaths, with a median error of
 median error to 4.3 seconds. The previous full recording had a higher
 mean error with that longer pause.
 
+### Death Recap start rule, December 22
+
+This answers the open question in the two December 21 sections below. The
+unidentified event (901 on 16.24, 564 on 16.23, 1131 on 16.22) is the spell
+cast message: caster, slot, spell hash, target list, positions and cast time.
+Its owner is always the caster. Death Recap builds its window like this:
+
+1. Link champion hits in both directions, the player's own champion combat
+   markers and positive incoming hits from other units while each gap stays
+   below ten seconds. Zero-damage incoming champion hits count.
+2. Move the start back to the earliest ultimate or summoner spell (slots 3,
+   4 and 5) cast up to 20 seconds before the first linked hit, by the player
+   or by an enemy who hits the player between that cast and the death.
+   Basic abilities do not count. A cast does not link to hits before it.
+3. Start again after a respawn, and keep at most 45 seconds.
+
+The outgoing damage total counts the player's hits from that cast onward.
+In 54 deaths with own hits between the cast and the linked fight, 49 matched
+Riot's total with those hits, one without them and four neither way.
+
+Simulated at the moment of death with only live information:
+
+| Set | Within 0.1 s, hits only | With casts | Over 10 s, hits only | With casts |
+| --- | --- | --- | --- | --- |
+| 16.24 ARAM, 559 deaths | 38.3% | 82.3% | 22.7% | 4.8% |
+| 16.22 ARAM, 313 deaths, not used to find the rule | 43.5% | 81.5% | 22.0% | 3.2% |
+| 16.22 Rift, 17 deaths, not used to find the rule | 76.5% | 94.1% | 5.9% | 0% |
+
+Through the app on 558 ARAM deaths from 16.24, including the delay of up to
+two seconds since the last sample, estimates within one second rose from
+42.1% to 78.7%, misses above ten seconds fell from 24.2% to 7.2%, and mean
+error fell from 5.68 to 2.31 seconds. Pauses of 8 to 15 seconds, look-backs
+of 18 to 25 seconds, casts by enemies outside the recap and one timer per
+enemy were all worse.
+
+Known limits: a few recaps start with a cast by an enemy who never hit the
+player, and roughly 50 have no trigger we decode. The cast reader exists for
+16.24 only. Other builds use hits and markers alone. The 16.23 cast layout
+has not been read, so that patch is not part of the validation.
+
+### All-target totals, December 22
+
+Captured champion damage matched Match History within one point in all 31
+complete recordings checked. All-target damage was 200 to 2,600 too high in
+14 of them. In each of the 14, the hits on one or two buildings add up to
+exactly the excess. Counted from the first champion object ID, those are
+always 9, 12 or 15 below it in ARAM, and buildings at other offsets always
+count. That spacing fits the inhibitors and a Nexus, but the building types
+were not decoded. The breakdown keeps these hits and shows its own sum.
+
+### ARAM timing validation, December 21
+
+The 10-second pause still works better overall than extending every fight.
+In ARAM, a positive incoming hit from another source can now connect two
+champion exchanges or lead into one. Accept those hits only after a champion
+hit or marker confirms the chain, with each gap below the configured pause
+and no respawn in between. An isolated minion wave cannot replace a recap.
+Outgoing damage to non-champions, heals and shield grants made the timing
+less accurate when counted as general combat signals.
+
+When a fight spans more than 45 seconds, start the ARAM estimate at the
+first qualifying event still inside that window. This can move the start
+forward in steps. The damage rows follow that same window and count only
+outgoing champion hits. A received Death Recap still supplies the duration
+directly, independent of the pause setting.
+
+Use `node research/auditDamageEstimates.mjs --latest 12 --json` on development
+recordings. Compare each last available live estimate against the subsequent
+recap, keeping the same recording and death pairs across runs. The last
+sample can precede death by up to two seconds. This measures the displayed
+estimate's error, including sampling delay. A replay's final scoreboard
+alone does not provide the player's individual recap times.
+
+On the initial 62 ARAM Mayhem recordings with 661 paired deaths, median
+absolute error fell from 2.63 to 2.05 seconds and mean absolute error from
+6.22 to 5.64 seconds. The number within three seconds rose from 345 to 365.
+Mean absolute error in outgoing fight damage fell from 222 to 215. Some
+recaps still begin well before the first observable activity, and the
+server's exact start rule remains unknown.
+
+On 116 additional ARAM Mayhem recordings, 696 of 1,197 paired deaths
+were within three seconds, up from 635. Median error fell from 2.38 to
+1.48 seconds. Across both groups, 1,061 of 1,858 were within three seconds
+and 451 still missed by more than ten seconds. These results cover fights
+ending in the local player's death. Survived fights have no recap to check.
+
+### Large fight timer misses, December 21
+
+Of the 451 misses above ten seconds, 419 estimates were short (median
+shortfall 16.31 seconds) and 32 were long. The short group had a median
+last-sample delay of 0.51 seconds. The recording audit flagged gaps for
+48/419 short cases and 145/1,061 cases within three seconds. Capture loss
+alone looks unlikely to explain the difference.
+
+For each paired death, subtract the reported duration from the recap
+arrival time. Within that interval, allowing 100 ms of start jitter,
+check champion hits and markers plus other incoming hits. Of 419 short
+estimates, 236 had an internal gap of at least ten seconds and 158 had
+over ten seconds before the first observed activity. The remaining 25
+fit neither pattern. For 18 of the 32 long estimates, the last sampled
+champion activity was already over ten seconds old. In these cases the
+audit can be comparing a previous fight with a new death.
+
+An incoming event owned by the local or an enemy champion frequently
+coincided with the inferred start. The candidate message types were 901
+on 16.24, 564 on 16.23 and 1131 on 16.22. Within 40 ms, matches in the
+short group were 104/120, 183/227 and 56/72 respectively. Moving that
+window one second earlier or later gave just 31 and 32 matches across all
+419. In 282 cases the event matched with no tracked hit or marker within
+100 ms. In 310 of the 343 matches at least one candidate belonged to an
+enemy. The candidate types were selected using timing correlations.
+Their meaning, target and relevance to the local player remain unverified.
+
+For an offline check, reconstruct activity from receive times through the
+last live sample. Keep the 1,807 pairs with an available champion event
+and a reconstructed baseline within 250 ms of the production estimate.
+The baseline had 421 misses above ten seconds. Changing the pause to 15
+or 20 seconds raised that to 452 or 541. Counting every candidate event
+from either side gave 1,105 misses, mostly from joining unrelated fights.
+
+Requiring a hit from the same owner (enemy hitting the local player or
+local player hitting a champion) from 22 ms before to one second after
+the event, observed by sample time, reduced mean absolute error from
+5.32 to 5.08 seconds. Short misses
+fell from 405 to 369 but long misses rose from 16 to 31. This exploratory
+rule needs a reliable way to associate the event with a specific hit
+and fresh validation before live use.
+
 ## Damage source names
 
 The 96-byte damage event carries three spell name hashes and a slot field.

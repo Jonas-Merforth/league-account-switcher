@@ -138,9 +138,14 @@ function renderCard(id, result, options = {}) {
   if (result?.breakdownTotal != null && Math.trunc(result.breakdownTotal) !== result.total) {
     details.push(`${whole.format(result.breakdownTotal)} in spectator + capture breakdown`);
   }
+  if (result?.sourcesTotal != null) details.push(`Breakdown adds up to ${whole.format(result.sourcesTotal)}`);
   if (result?.sourcesUnavailable) details.push('Source totals unavailable');
   else if (result?.fromDeathRecap && result.sources.length) details.push('Captured sources');
   card.querySelector('.damage-rate').textContent = details.join(' · ');
+  card.querySelector('.damage-rate').title = result?.sourcesTotal != null
+    ? result.sourcesTotal > result.total
+      ? 'League leaves some hits on buildings out of its total. The breakdown shows every captured hit.'
+      : 'A few hits were not captured, so the breakdown is slightly low.' : '';
   renderTypes(card, result?.displayTypes ?? result?.types);
 
   const rows = (result?.sources || []).filter((source) => source.amount > 0);
@@ -453,16 +458,16 @@ export function antiHealMessage(advice, live) {
   const healed = healers.filter((healer) => !healer.teamHealer);
   const enchanters = healers.filter((healer) => healer.teamHealer);
   const sentences = [
-    healed.length && [`${healed[0].name} is healed back ${percent.format(healed[0].share)} of damage taken${fights}`,
+    healed.length && [`${healed[0].name} ${live ? 'is' : 'was'} healed back ${percent.format(healed[0].share)} of damage taken${fights}`,
       ...list(healed).filter(Boolean)].join(', '),
-    enchanters.length && [`${enchanters[0].name} heals teammates for ${percent.format(enchanters[0].share)} of their team’s damage taken${fights}`,
+    enchanters.length && [`${enchanters[0].name} ${live ? 'heals' : 'healed'} teammates for ${percent.format(enchanters[0].share)} of their team’s damage taken${fights}`,
       ...list(enchanters).filter(Boolean)].join(', ')
   ].filter(Boolean);
   if (healers[0].teamHealer) sentences.reverse();
   const healing = sentences.map((sentence) => `${sentence}.`).join(' ');
   if (advice.recommended) {
     return { tone: 'warn', title: live ? 'Anti-heal recommended' : 'Anti-heal would have helped',
-      text: `${healing} Nobody on your team has a Wounds item yet.` };
+      text: `${healing} Nobody on your team ${live ? 'has a Wounds item yet' : 'had a Wounds item'}.` };
   }
   const owned = `${owners.map((owner) => `${owner.you ? 'You' : owner.name}: ${owner.item}`).join(' · ')}.`;
   const wounds = advice.wounds;
@@ -545,7 +550,7 @@ export function antiShieldMessage(advice, live) {
         : (live ? 'Serpent’s Fang recommended' : 'Serpent’s Fang would have helped'))
       : 'Your team has anti-shield',
     text: advice.recommended
-      ? `${summary} Nobody on your team has Serpent’s Fang yet (~${cutPct} shield cut).`
+      ? `${summary} Nobody on your team ${live ? 'has Serpent’s Fang yet' : 'had Serpent’s Fang'} (~${cutPct} shield cut).`
       : `${owners.map((owner) => `${owner.you ? 'You' : owner.name}: ${owner.item}`).join(' · ')}. ${summary}`
   };
 }
@@ -759,6 +764,54 @@ function penEnemyRow(enemy, school, mode, isOwnedView, showOwnedSplit, bench, ma
   return row;
 }
 
+// Finished games keep the last live advice, so word it as a look back.
+export function penetrationMessage(advice, live) {
+  if (!advice) return null;
+  const tone = advice.tone || 'warn';
+  if (live) return { tone, title: advice.title, text: advice.text };
+  const text = advice.text.replaceAll('adds +', 'added +').replaceAll(' right now', ' at the end').replace(' so far', '')
+    .replace(' equipped', ' was equipped').replace('what you lose with the item you sell', 'what selling an item would have cost');
+  if (advice.kind === 'full-build') return { tone, title: advice.title.replace('needs a swap', 'needed a swap'), text };
+  return { tone, title: advice.kind === 'owned' ? advice.title : `Final build · ${advice.title}`, text };
+}
+
+function purchaseTip(pen) {
+  const comparison = pen?.advice?.comparison;
+  if (!comparison) return '';
+  const { pen: item, alternatives, equivalent, topTarget, penId } = comparison;
+  const school = pen.advice.school;
+  const physical = school === 'physical';
+  const stat = physical ? 'AD' : 'AP';
+  const stats = pen.schools[school];
+  const build = pen.localBuild;
+  const current = physical
+    ? `${Math.round(build.attackDamage)} AD · ${percentOf(build.critChance)} crit · ${percentOf(stats.attackShare)} of physical damage from attacks`
+    : `${Math.round(build.abilityPower)} AP`;
+  const lines = [`Estimated total damage gain from your current build (${current}).`];
+  for (const option of [item, ...alternatives]) {
+    const details = [];
+    if (option.gold) details.push(`${whole.format(option.gold)}g to finish`);
+    if (option.gold && option.ad) details.push(`+${option.ad} AD`);
+    if (option.gold && option.ap) details.push(`+${option.ap} AP`);
+    if (option.crit) details.push(`+${percentOf(option.crit)} crit`);
+    if (option.critDamage) details.push(`+${percentOf(option.critDamage)} crit damage`);
+    if (option.amp) details.push(`+${percentOf(option.amp)} total AP`);
+    if (option === item && penId === 3036 && stats.avgGiantSlayer >= .005) {
+      details.push(`${formatSignedPct(stats.avgGiantSlayer)} avg Giant Slayer`);
+    }
+    lines.push(`${option.name}  ${formatSignedPct(option.gain)}${details.length ? '  ·  ' + details.join(' · ') : ''}`);
+  }
+  lines.push(`Pen alone ≈ +${whole.format(comparison.penEquivalent)} ${stat} · Full upgrade ≈ +${whole.format(equivalent)} ${stat}.`);
+  if (!alternatives[0].gold) lines.push(`Raw ${stat} uses the same gold at basic component prices.`);
+  if (topTarget) lines.push(`Penetration helps most against ${topTarget}.`);
+  lines.push('Same hits against current defenses. Spell scaling is approximate. Most item and rune effects only gain from penetration. Excludes healing reduction and utility.');
+  if (pen.advice.kind === 'full-build') lines.push('Every slot holds a finished item, so the real gain is smaller than shown.');
+  if (pen.advice.kind === 'finish-first') lines.push('Your parts already cover at least half of the first item.');
+  if (pen.advice.kind === 'close') lines.push('The estimates are close or the winner depends on spell scaling.');
+  if (pen.advice.kind === 'tradeoff') lines.push('Value compares damage gained per gold left to spend.');
+  return lines.join('\n');
+}
+
 function renderPenetration(pen, state) {
   const card = get('damagePen');
   if (!card) return;
@@ -845,7 +898,7 @@ function renderPenetration(pen, state) {
       penSource = `from ${curPen.itemName || 'your pen'}`;
     }
   } else {
-    penSource = `with ${mode === 'flat' ? bench.flatLabel : bench.percentLabel}`;
+    penSource = `with ${mode === 'flat' ? bench.flatLabel : bench.percentLabel} alone`;
   }
   const details = scaled
     ? [`total dmg ${penSource}`,
@@ -864,11 +917,13 @@ function renderPenetration(pen, state) {
   const rateText = details.join(' · ');
   card.querySelector('.damage-rate').textContent = rateText.charAt(0).toUpperCase() + rateText.slice(1);
 
-  if (pen.advice) {
+  const message = penetrationMessage(pen.advice, live);
+  if (message) {
     adviceBox.classList.remove('hidden');
-    adviceBox.dataset.tone = pen.advice.tone || 'warn';
-    card.querySelector('.damage-pen-advice-title').textContent = pen.advice.title;
-    card.querySelector('.damage-pen-advice-text').textContent = pen.advice.text;
+    adviceBox.title = purchaseTip(pen);
+    adviceBox.dataset.tone = message.tone;
+    card.querySelector('.damage-pen-advice-title').textContent = message.title;
+    card.querySelector('.damage-pen-advice-text').textContent = message.text;
   } else {
     adviceBox.classList.add('hidden');
   }
@@ -1057,11 +1112,11 @@ function renderAdvice(state) {
   const box = get('damageAdvice');
   if (!box) return;
   const live = !!state?.busy;
-  const pen = state?.penetration?.advice;
+  const pen = penetrationMessage(state?.penetration?.advice, live);
   const items = [
     ['damageHealing', antiHealMessage(state?.healing?.antiHeal, live), 'healing'],
     ['damageHealing', antiShieldMessage(state?.healing?.antiShield, live), 'shields'],
-    ['damagePen', pen && { tone: pen.tone || 'warn', title: pen.title, text: pen.text }]
+    ['damagePen', pen && { ...pen, tip: purchaseTip(state.penetration) }]
   ].filter(([, message]) => message && message.tone !== 'ok');
   // Rebuilt only when the advice changes, so a click is never lost to a refresh.
   const signature = JSON.stringify(items);
@@ -1074,7 +1129,7 @@ function renderAdvice(state) {
     item.dataset.card = cardId;
     if (view) item.dataset.view = view;
     item.dataset.tone = message.tone;
-    item.title = 'Show this card';
+    item.title = message.tip || 'Show this card';
     item.append(element('strong', null, message.title), element('span', null, message.text));
     return item;
   }));
@@ -1096,11 +1151,15 @@ function renderRank(state) {
   for (const stat of rankings) {
     const place = tabs.querySelector(`[data-stat="${stat.id}"] .rank-tab-place`);
     if (!place) continue;
+    place.closest('label').classList.toggle('hidden', stat.hidden);
     place.textContent = stat.place ? ordinal(stat.place) : '—';
     if (stat.place) place.dataset.place = String(stat.place);
     else delete place.dataset.place;
   }
-  const stat = rankings.find((entry) => entry.id === rankView) || rankings[0];
+  // Keep the saved choice for the next game that has the stat.
+  const stat = rankings.find((entry) => entry.id === rankView && !entry.hidden) || rankings[0];
+  const option = tabs.querySelector(`[data-stat="${stat.id}"] input`);
+  if (option) option.checked = true;
   const format = (value) => RANK_FORMATS[stat.format](value, stat);
   const has = stat.rows.length > 0;
   const mine = stat.rows.find((row) => row.you);
@@ -1184,7 +1243,7 @@ function render(recordingState) {
   const meter = state.meter;
   const coverage = meter
     ? [meter.targetScope, meter.partial && `tracked from ${clock(meter.startedAt)}`, meter.gaps && 'partial coverage',
-      meter.missed && `${whole.format(meter.missed)} missing packets`].filter(Boolean).join(' · ')
+      meter.missed && `${whole.format(meter.missed)} missing ${meter.missed === 1 ? 'packet' : 'packets'}`].filter(Boolean).join(' · ')
     : state.meterStatus || (state.busy ? 'Waiting for game data.' : 'Start tracking to see your live stats.');
   get('damageCoverage').textContent = coverage.charAt(0).toUpperCase() + coverage.slice(1);
   get('damageCoverage').classList.toggle('warn', !!(meter?.partial || meter?.gaps));
