@@ -87,9 +87,9 @@ test('damage before armor is used where the tracker knows it', () => {
 
 test('effects that add hits are priced per attack, cooldown and burn', () => {
   const at = (effects, extra) => evaluateItem(engine(1, { stats: {}, effects }), context(extra)).offense.gain;
-  // 40 attacks, 1.6 effects each, 30 magic damage through 50 Magic Resist.
-  near(at([{ kind: 'onHit', school: 'magic', base: 30, apRatio: 0 }]), 40 * 1.6 * 30 / 1.5 / 4000);
-  near(at([{ kind: 'nthAttack', every: 4, school: 'magic', base: 100 }]), 40 * 1.6 / 4 * 100 / 1.5 / 4000);
+  // 40 attacks, 1.3 effects each, 30 magic damage through 50 Magic Resist.
+  near(at([{ kind: 'onHit', school: 'magic', base: 30, apRatio: 0 }]), 40 * 1.3 * 30 / 1.5 / 4000);
+  near(at([{ kind: 'nthAttack', every: 4, school: 'magic', base: 100 }]), 40 * 1.3 / 4 * 100 / 1.5 / 4000);
   // A 12-second cooldown goes off five sixths as often as a 10-second one.
   near(at([{ kind: 'cooldownProc', school: 'true', cooldown: 12, base: 100 }]), 15 * 10 / 12 * 100 / 4000);
   near(at([{ kind: 'attackCopies', share: 0.35 }]), 0.35);

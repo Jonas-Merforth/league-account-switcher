@@ -6,99 +6,156 @@
   <title>Item Optimizer</title>
   <link rel="stylesheet" href="/optimizer.css">
 </head>
-<body>
+<body data-view="live">
   <header class="top">
     <div class="top-title">
       <h1>Item Optimizer</h1>
       <span id="liveStatus" class="pill" data-state="off" role="status">No live game</span>
     </div>
-    <p id="sourceLine" class="source" aria-live="polite"></p>
+    <nav class="views" role="tablist" aria-label="Item Optimizer views">
+      <button id="viewLive" type="button" role="tab" aria-selected="true" aria-controls="live" data-view="live">Live game</button>
+      <button id="viewBuilds" type="button" role="tab" aria-selected="false" aria-controls="builds" data-view="builds">Champion builds</button>
+    </nav>
   </header>
 
-  <section class="controls" aria-label="What to show">
-    <label class="field">
-      <span>Champion</span>
-      <select id="champion"></select>
-    </label>
-    <div class="field">
-      <span id="modeLabel">Mode</span>
-      <div id="mode" class="seg" role="radiogroup" aria-labelledby="modeLabel">
-        <label><input type="radio" name="mode" value="ranked" checked><span>Summoner&rsquo;s Rift</span></label>
-        <label><input type="radio" name="mode" value="aram"><span>ARAM</span></label>
-      </div>
-    </div>
-    <div id="laneField" class="field">
-      <span id="laneLabel">Role</span>
-      <div id="lane" class="seg" role="radiogroup" aria-labelledby="laneLabel"></div>
-    </div>
-    <label id="tierField" class="field">
-      <span>Builds from</span>
-      <select id="tier"></select>
-    </label>
-    <label class="check">
-      <input id="follow" type="checkbox" checked>
-      <span>Follow my live game</span>
-    </label>
-  </section>
+  <main id="live" class="view" role="tabpanel" aria-labelledby="viewLive">
+    <p id="liveMessage" class="message" role="status">Loading&hellip;</p>
 
-  <p id="notice" class="notice hidden" role="status"></p>
-  <p id="message" class="message" role="status">Loading&hellip;</p>
+    <div id="liveContent" class="hidden">
+      <section id="usual" class="card usual hidden" aria-labelledby="usualTitle">
+        <header class="card-head"><div>
+          <h2 id="usualTitle">Most players buy next</h2>
+          <p class="sub">From the stat site. The page switches to your own numbers as soon as it has them.</p>
+        </div></header>
+        <ol id="usualList" class="plan"></ol>
+      </section>
 
-  <main id="content" class="grid hidden">
-    <section class="card wide" aria-labelledby="candidatesTitle">
-      <header class="card-head">
-        <div>
-          <h2 id="candidatesTitle">Items to choose from</h2>
-          <p id="candidatesSub" class="sub"></p>
-          <p id="analysisLine" class="sub analysis-line hidden" role="status"></p>
+      <div id="measured">
+      <section class="picks" aria-label="What to buy next">
+        <article id="pickFirst" class="pick"></article>
+        <article id="pickSecond" class="pick"></article>
+      </section>
+
+      <div class="live-grid">
+        <div class="col col-a">
+          <section id="planCard" class="card" aria-labelledby="planTitle">
+            <header class="card-head"><div>
+              <h2 id="planTitle">Next items</h2>
+              <p class="sub">The best order from here. Each purchase changes what is worth buying after it.</p>
+            </div></header>
+            <div id="plan"></div>
+          </section>
+          <section id="rankFirst" class="card" aria-labelledby="rankFirstTitle">
+            <header class="card-head"><div>
+              <h2 id="rankFirstTitle">Damage</h2>
+              <p id="rankFirstSub" class="sub"></p>
+            </div></header>
+            <ol id="rankFirstList" class="rank"></ol>
+          </section>
         </div>
-      </header>
-      <div class="table-wrap">
-        <table id="candidates">
-          <thead>
-            <tr>
-              <th scope="col" data-sort="name" class="left">Item</th>
-              <th scope="col" data-sort="cost">Cost</th>
-              <th scope="col" data-sort="damage" class="analysis-col" title="How much more damage to champions your tracked hits would have dealt with this item. The small number is per 1,000 gold still to pay.">Damage</th>
-              <th scope="col" data-sort="survival" class="analysis-col" title="How much more of the enemies' tracked damage it would take to bring you down with this item. The small number is per 1,000 gold still to pay.">Survivability</th>
-              <th scope="col" data-sort="winRate">Win rate</th>
-              <th scope="col" data-sort="pickRate">Pick rate</th>
-              <th scope="col" data-sort="games">Games</th>
-              <th scope="col" data-sort="slot">Usually</th>
-              <th scope="col" data-sort="minute">Bought at</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-      </div>
-      <p id="analysisFoot" class="foot hidden">Damage and Survivability are worked out from this game: your hits against each enemy&rsquo;s current Armor, Magic Resist and Health, and their hits against yours. Penetration, resistances and Health follow League&rsquo;s formulas; how far abilities grow with Attack Damage or Ability Power, and how often conditional effects are active, are estimates. <span class="chip est">&asymp;</span> marks items with an effect that is not fully counted.</p>
-      <p class="foot">Win rates of late items run high, because mostly long, winning games get that far. Compare items bought at a similar time.</p>
-    </section>
-
-    <section class="card wide" aria-labelledby="orderTitle">
-      <header class="card-head">
-        <div>
-          <h2 id="orderTitle">Build order</h2>
-          <p class="sub">The most common choices for each item slot, boots not counted.</p>
+        <div class="col col-b">
+          <section id="rankSecond" class="card" aria-labelledby="rankSecondTitle">
+            <header class="card-head"><div>
+              <h2 id="rankSecondTitle">Staying alive</h2>
+              <p id="rankSecondSub" class="sub"></p>
+            </div></header>
+            <ol id="rankSecondList" class="rank"></ol>
+          </section>
         </div>
-      </header>
-      <div id="slots" class="slots"></div>
-    </section>
+      </div>
 
-    <section class="card" aria-labelledby="bootsTitle">
-      <header class="card-head"><h2 id="bootsTitle">Boots</h2></header>
-      <div id="boots" class="rows"></div>
-    </section>
+      </div>
 
-    <section class="card" aria-labelledby="startTitle">
-      <header class="card-head"><h2 id="startTitle">Starting items</h2></header>
-      <div id="starting" class="rows"></div>
-    </section>
+      <details class="about">
+        <summary>How these numbers are made</summary>
+        <p>Damage and Staying alive are worked out from this game: your hits against each enemy&rsquo;s current Armor, Magic Resist and Health, and their hits against yours. Penetration, resistances and Health follow League&rsquo;s formulas. How far abilities grow with Attack Damage or Ability Power is an estimate, and how often effects like burns or shields really happen was measured in recorded games. <span class="chip est">&asymp;</span> marks items with an effect that is not fully counted.</p>
+        <p>Items are ranked by what they add per 1,000 gold still to pay, so parts you own count. The win and pick rates come from the stat site and only break ties. Win rates of late items run high, because mostly long, winning games get that far.</p>
+      </details>
+    </div>
   </main>
 
-  <footer class="page-foot">
-    <p>With tracking on in the app&rsquo;s Live Stats tab, every item is also valued against your running game. Clear &ldquo;buy next&rdquo; verdicts come next.</p>
-  </footer>
+  <main id="builds" class="view" role="tabpanel" aria-labelledby="viewBuilds">
+    <p id="sourceLine" class="source" aria-live="polite"></p>
+    <section class="controls" aria-label="What to show">
+      <label class="field">
+        <span>Champion</span>
+        <select id="champion"></select>
+      </label>
+      <div class="field">
+        <span id="modeLabel">Mode</span>
+        <div id="mode" class="seg" role="radiogroup" aria-labelledby="modeLabel">
+          <label><input type="radio" name="mode" value="ranked" checked><span>Summoner&rsquo;s Rift</span></label>
+          <label><input type="radio" name="mode" value="aram"><span>ARAM</span></label>
+        </div>
+      </div>
+      <div id="laneField" class="field">
+        <span id="laneLabel">Role</span>
+        <div id="lane" class="seg" role="radiogroup" aria-labelledby="laneLabel"></div>
+      </div>
+      <label id="tierField" class="field">
+        <span>Builds from</span>
+        <select id="tier"></select>
+      </label>
+      <label class="check">
+        <input id="follow" type="checkbox" checked>
+        <span>Follow my live game</span>
+      </label>
+    </section>
+
+    <p id="notice" class="notice hidden" role="status"></p>
+    <p id="message" class="message" role="status">Loading&hellip;</p>
+
+    <div id="content" class="grid hidden">
+      <section class="card wide" aria-labelledby="candidatesTitle">
+        <header class="card-head">
+          <div>
+            <h2 id="candidatesTitle">Items to choose from</h2>
+            <p id="candidatesSub" class="sub"></p>
+            <p id="analysisLine" class="sub analysis-line hidden" role="status"></p>
+          </div>
+        </header>
+        <div class="table-wrap">
+          <table id="candidates">
+            <thead>
+              <tr>
+                <th scope="col" data-sort="name" class="left">Item</th>
+                <th scope="col" data-sort="cost">Cost</th>
+                <th scope="col" data-sort="damage" class="analysis-col" title="How much more damage to champions your tracked hits would have dealt with this item. The small number is per 1,000 gold still to pay.">Damage</th>
+                <th scope="col" data-sort="survival" class="analysis-col" title="How much more of the enemies' tracked damage it would take to bring you down with this item. The small number is per 1,000 gold still to pay.">Survivability</th>
+                <th scope="col" data-sort="winRate">Win rate</th>
+                <th scope="col" data-sort="pickRate">Pick rate</th>
+                <th scope="col" data-sort="games">Games</th>
+                <th scope="col" data-sort="slot">Usually</th>
+                <th scope="col" data-sort="minute">Bought at</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="foot">Win rates of late items run high, because mostly long, winning games get that far. Compare items bought at a similar time.</p>
+      </section>
+
+      <section class="card wide" aria-labelledby="orderTitle">
+        <header class="card-head">
+          <div>
+            <h2 id="orderTitle">Build order</h2>
+            <p class="sub">The most common choices for each item slot, boots not counted.</p>
+          </div>
+        </header>
+        <div id="slots" class="slots"></div>
+      </section>
+
+      <section class="card" aria-labelledby="bootsTitle">
+        <header class="card-head"><h2 id="bootsTitle">Boots</h2></header>
+        <div id="boots" class="rows"></div>
+      </section>
+
+      <section class="card" aria-labelledby="startTitle">
+        <header class="card-head"><h2 id="startTitle">Starting items</h2></header>
+        <div id="starting" class="rows"></div>
+      </section>
+    </div>
+  </main>
 
   <script type="module" src="/optimizer.js"></script>
 </body>

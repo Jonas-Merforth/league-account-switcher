@@ -2,18 +2,16 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { DEFAULT_TIER, LANE_LABELS, selectCandidates, TIERS } from './buildSources.js';
-import { evaluateItems, MIN_INCOMING, MIN_OUTGOING } from './engine.js';
-import { buildContext, engineItem } from './gameContext.js';
+import { analyzeState, PickHold } from './analysis.js';
 import { summarizeLiveGame } from './liveState.js';
-import { itemPool } from './roles.js';
 
 export const OPTIMIZER_PORT = 47633;
 const LIVE_TTL_MS = 1500;
 const ANALYSIS_TTL_MS = 2000;
-const MATCHUP_MIN_GAMES = 30;
+const PAGE_SCRIPTS = ['optimizer.js', 'ui.js', 'live.js', 'builds.js'];
 const PAGE_FILES = Object.freeze({
   '/': ['index.html', 'text/html; charset=utf-8'],
-  '/optimizer.js': ['optimizer.js', 'text/javascript; charset=utf-8'],
+  ...Object.fromEntries(PAGE_SCRIPTS.map((name) => [`/${name}`, [name, 'text/javascript; charset=utf-8']])),
   '/optimizer.css': ['optimizer.css', 'text/css; charset=utf-8']
 });
 const CONTENT_POLICY = "default-src 'self'; img-src 'self' https://ddragon.leagueoflegends.com; " +
@@ -39,6 +37,7 @@ export class OptimizerServer {
     this.starting = null;
     this.url = null;
     this.live = { at: 0, request: null, data: null };
+    this.hold = new PickHold();
   }
 
   start() {
@@ -128,6 +127,7 @@ export class OptimizerServer {
       version: data.version,
       champions: data.champions,
       itemIcons: data.itemIcons,
+      championIcons: data.championIcons,
       lanes: Object.entries(LANE_LABELS).map(([id, label]) => ({ id, label })),
       tiers: Object.entries(TIERS).map(([id, tier]) => ({ id, label: tier.label })),
       defaultTier: DEFAULT_TIER
@@ -168,47 +168,22 @@ export class OptimizerServer {
     if (!me?.championId) return { inGame: false };
     const lane = params.get('lane') || me.lane || null;
     const tier = params.get('tier') || DEFAULT_TIER;
-    const finished = (id) => !data.items[id] || data.items[id].finished;
     let build = null;
     try {
       build = await this.builds.get({ championId: me.championId, alias: me.alias, lane, mode: state.mode, tier });
     } catch (error) {
       if (/^Unknown /.test(error.message)) throw new RequestError(400, error.message);
     }
-    const site = build ? selectCandidates(build, { isFinished: finished }) : [];
     let tracked = null;
     try { tracked = this.readTracked() || null; } catch { /* Tracking is off or between games. */ }
-    const context = buildContext({ game, tracked, staticData: data, candidates: site });
-    if (!context) return { inGame: true, ready: false };
-
-    const rows = itemPool({ build, staticData: data, mode: state.mode, role: context.role, front: context.me.front, apLean: context.apLean });
-
     const opponent = state.mode === 'ranked' && me.lane
       ? state.enemies.find((enemy) => enemy.lane === me.lane && enemy.championId) : null;
     const matchup = opponent ? await this.builds.matchup({ championId: me.championId, alias: me.alias,
       vsChampionId: opponent.championId, vsAlias: opponent.alias, lane: me.lane, vsLane: opponent.lane, tier })
       .catch(() => null) : null;
-    const versus = new Map((matchup?.items || []).map((row) => [row.id, row]));
-
-    const engineItems = [...rows.keys()].map((id) => engineItem(id, data)).filter(Boolean);
-    const items = evaluateItems(engineItems, context).map((result) => {
-      const row = rows.get(result.id);
-      const against = versus.get(result.id);
-      return { ...result, name: data.items[result.id].name, counter: row.counter,
-        site: row.site && { winRate: row.site.winRate, pickRate: row.site.pickRate, games: row.site.games,
-          slot: row.site.slot, minute: row.site.minute ?? null },
-        matchup: against && against.games >= MATCHUP_MIN_GAMES ? { winRate: against.winRate, games: against.games } : null };
-    });
-    return {
-      inGame: true, ready: true, tracking: context.tracked,
-      champion: { id: me.championId, name: me.name },
-      opponent: matchup ? { name: opponent.name, games: matchup.games } : null,
-      basis: context.basis,
-      sample: { dealt: Math.round(context.outgoingTotal), taken: Math.round(context.incomingTotal),
-        minDealt: MIN_OUTGOING, minTaken: MIN_INCOMING },
-      effectNumbers: data.effectsLoaded ? 'game' : 'built-in',
-      items
-    };
+    const result = analyzeState({ state, game, tracked, data, build, matchup, opponent, hold: this.hold });
+    if (!result) return { inGame: true, ready: false };
+    return { inGame: true, ready: true, gameTime: state.gameTime, champion: { id: me.championId, name: me.name }, ...result.view };
   }
 
   async build(params) {

@@ -103,13 +103,13 @@ const EFFECTS = Object.freeze({
     { kind: 'onHit', school: 'magic', base: v('OnHitDamage', 30), apRatio: 0 },
     { kind: 'bonusStats', stats: { attackSpeed: v('AttackSpeedPerStack', 0.08) * v('MaxStacks', 4) * 0.7 } }] },
   3091: { complete: true, effects: () => [{ kind: 'onHit', school: 'magic', base: 45, apRatio: 0 }] },
-  6672: { complete: true, effects: (v) => [{ kind: 'nthAttack', every: v('AttackCount', 3) * 1.2, school: 'physical',
+  6672: { complete: true, effects: (v) => [{ kind: 'nthAttack', every: v('AttackCount', 3), school: 'physical',
     base: 150, perLevel: 5, fromLevel: 8, rangedMod: v('RangedDamageMultiplier', 0.8), amp: 1 + (v('MaxAmpNumber', 1.75) - 1) * 0.4 }] },
   // Two bolts of 40% each, and slightly under one of them finds a champion.
   3085: { complete: true, effects: () => [{ kind: 'attackCopies', share: 0.35 }] },
   // Energized attacks: moving charges them as well.
-  3094: { complete: true, effects: (v) => [{ kind: 'nthAttack', every: 3, school: 'magic', base: v('BonusDamage', 40) }] },
-  3095: { complete: true, effects: () => [{ kind: 'nthAttack', every: 3, school: 'magic', base: 100 }] },
+  3094: { complete: true, effects: (v) => [{ kind: 'nthAttack', every: 2.4, school: 'magic', base: v('BonusDamage', 40) }] },
+  3095: { complete: true, effects: () => [{ kind: 'nthAttack', every: 2.4, school: 'magic', base: 100 }] },
   3087: { complete: true, effects: (v) => [{ kind: 'nthAttack', every: 2.5, school: 'magic', base: v('ChainDamage', 60) }] },
   6699: { complete: true, effects: (v) => [{ kind: 'maxHealthProc', school: 'physical', cooldown: 10,
     percent: v('PercentCurrentHPMelee', 8) / 100 * 0.6, rangedMod: 0.75 }] },
@@ -231,6 +231,16 @@ export const COUNTER_ITEMS = Object.freeze({
   3143: 'Anti-crit', 3110: 'Anti attack speed',
   3156: 'Anti-magic', 4401: 'Anti-magic', 2504: 'Anti-magic'
 });
+
+// The side of the comparison a counter item is an answer for. One that players
+// hardly build on the champion is only named for that.
+const DEFENSIVE = new Set(['Stasis', 'Revive', 'Cleanse', 'Spell shield', 'Anti-crit', 'Anti attack speed', 'Anti-magic']);
+export function counterSides(id) {
+  const label = COUNTER_ITEMS[id];
+  if (!label) return ['offense', 'defense', 'support'];
+  if (Number(id) === 3075) return ['offense', 'defense'];
+  return DEFENSIVE.has(label) ? ['defense'] : ['offense'];
+}
 
 // Game item data values, reduced to the items listed above: { id: { name: value } }.
 export function effectValuesFromGameData(bin) {

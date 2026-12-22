@@ -8,7 +8,7 @@ const DDRAGON = 'https://ddragon.leagueoflegends.com';
 const GAME_ITEMS = 'https://raw.communitydragon.org/latest/game/items.cdtb.bin.json';
 const GAME_ITEMS_MAX_BYTES = 64 * 1024 * 1024;
 // Bumped when the saved shape changes, so an old file is not read as new.
-const CACHE_NAME = 'static-v4';
+const CACHE_NAME = 'static-v5';
 const REFRESH_MS = 6 * 60 * 60 * 1000;
 const RETRY_MS = 60 * 1000;
 const SUMMONERS_RIFT = '11';
@@ -39,7 +39,7 @@ export function itemTable(json) {
       !tags.includes('Consumable') && !tags.includes('Trinket') && cost >= 1500;
     items[id] = { name: entry.name.replace(/<[^>]*>/g, ''), cost, sell: Number(entry.gold?.sell) || 0, boots, finished,
       // Potions, wards and trinkets do not take up a build slot.
-      minor: cost <= 0 || tags.includes('Consumable') || tags.includes('Trinket'),
+      part: !!entry.into?.length && !boots, minor: cost <= 0 || tags.includes('Consumable') || tags.includes('Trinket'),
       rift: entry.maps?.[SUMMONERS_RIFT] !== false, aram: entry.maps?.[HOWLING_ABYSS] !== false,
       stats: parseItemStats(entry.description), described: hasItemEffect(entry.description),
       from: (Array.isArray(entry.from) ? entry.from : []).map(Number).filter((part) => Number.isInteger(part) && part > 0) };

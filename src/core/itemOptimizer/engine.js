@@ -26,8 +26,11 @@ const ATTACK_SPEED_UPTIME = 0.75;
 const HASTE_UPTIME = 0.6;
 // Share of max Health a target still has when an attack effect hits it.
 const AVERAGE_CURRENT_HEALTH = 0.4;
-// Attack effects also ride on abilities that count as attacks.
-const ON_HIT_RATE = 1.6;
+// Attack effects also ride on abilities that count as attacks, and with
+// Guinsoo's Rageblade every third attack applies them twice.
+const ON_HIT_RATE = 1.3;
+const GUINSOO = 3124;
+const GUINSOO_RATE = 1.3;
 // Spellblade hits per second an ability burn would have been running.
 const SPELLBLADE_RATE = 0.155;
 const WOUND_UPTIME = 0.75;
@@ -277,7 +280,7 @@ function dealtWith(next, context) {
     }
     // Extra hits the effects add. For an item that is sold, the same estimate
     // is taken out again.
-    const onHits = target.attackHits * ON_HIT_RATE;
+    const onHits = target.attackHits * ON_HIT_RATE * (next.owned.includes(GUINSOO) ? GUINSOO_RATE : 1);
     const flat = (effect) => (effect.base || 0) + (effect.apRatio || 0) * next.ap + (effect.adRatio || 0) * next.ad +
       (effect.baseAdRatio || 0) * next.baseAd + (effect.maxHealthRatio || 0) * next.hp;
     const extra = (kind, value) => {

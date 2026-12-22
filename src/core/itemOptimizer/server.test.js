@@ -191,13 +191,13 @@ test('Riot item and champion files become the tables the page needs', () => {
     2003: { name: 'Health Potion', gold: { total: 50, purchasable: true }, tags: ['Consumable'] },
     3901: { name: '<rarityLegendary>Odd</rarityLegendary>', gold: { total: 3000, purchasable: false }, tags: [], maps: { 11: false, 12: true } }
   } });
-  assert.deepEqual(items[3157], { name: "Zhonya's Hourglass", cost: 3250, sell: 0, boots: false, finished: true, minor: false, rift: true, aram: true,
+  assert.deepEqual(items[3157], { name: "Zhonya's Hourglass", cost: 3250, sell: 0, boots: false, finished: true, part: false, minor: false, rift: true, aram: true,
     stats: {}, described: false, from: [] });
   assert.equal(items[1058].finished, false);
   assert.equal(items[3020].finished, false);
   assert.equal(items[3020].boots, true);
   assert.equal(items[2003].finished, false);
-  assert.deepEqual(items[3901], { name: 'Odd', cost: 3000, sell: 0, boots: false, finished: false, minor: false, rift: false, aram: true,
+  assert.deepEqual(items[3901], { name: 'Odd', cost: 3000, sell: 0, boots: false, finished: false, part: false, minor: false, rift: false, aram: true,
     stats: {}, described: false, from: [] });
 });
 
