@@ -11,6 +11,7 @@ const data = {
     { id: 86, alias: 'Garen', name: 'Garen', roles: ['fighter', 'tank'] }],
   items: {
     10: item('Blade', 3000, { ad: 60 }), 11: item('Cutter', 3000, { ad: 30, armorPenPct: 0.4 }), 12: item('Censer', 2200, { ap: 40, healShieldPower: 0.12 }),
+    13: item('Redeemer', 2300, { hp: 200, healShieldPower: 0.1 }),
     20: { name: 'Boots', cost: 1100, boots: true, stats: {}, from: [] }
   },
   effectValues: {}, itemGroups: {}
@@ -48,6 +49,9 @@ test('every teammate gets one item, or the reason there is none', () => {
   assert.match(marksman.pick.reasons[0], /among those they hit, and 100% of their damage/);
   // A healer's work is not tracked for others, so the most built item is named.
   assert.deepEqual([healer.role, healer.pick.id, healer.pick.side, healer.pick.gain], ['enchanter', 10, 'site', null]);
+  // One who already heals is not sent to the damage item most others build.
+  assert.equal(advise([soraka], () => site(10, 12, 13))[0].pick.id, 13);
+  assert.equal(advise([{ ...soraka, items: [] }], () => site(10, 12, 13))[0].pick.id, 10);
   assert.equal(advise([jinx], () => null)[0].note, 'Loading builds');
   assert.equal(advise([{ ...jinx, tracked: 'Nobody' }], () => site(10))[0].note, 'Not seen fighting yet');
   const slots = [10, 10, 10, 10, 10, 20].map((id) => ({ id }));

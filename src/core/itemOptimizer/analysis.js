@@ -114,7 +114,7 @@ export function analyzeState({ state, game, tracked, data, build, matchup = null
       tracking: context.tracked, role, front,
       opponent: matchup && opponent ? { name: opponent.name, games: matchup.games } : null,
       basis: context.basis,
-      sample: { dealt: Math.round(context.outgoingTotal), taken: Math.round(context.incomingTotal), minDealt: MIN_OUTGOING, minTaken: MIN_INCOMING },
+      sample: { dealt: Math.round(context.outgoingTotal), taken: Math.round(context.incomingSeen ?? context.incomingTotal), minDealt: MIN_OUTGOING, minTaken: MIN_INCOMING },
       effectNumbers: data.effectsLoaded ? 'game' : 'built-in',
       gold,
       owned: owned.filter((id) => data.items[id] && !data.items[id].minor),

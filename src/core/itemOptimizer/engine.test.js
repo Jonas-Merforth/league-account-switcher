@@ -251,7 +251,7 @@ test('the game context joins League stats with what the tracker saw', () => {
   assert.equal(built.tracked, true);
   assert.equal(built.apLean, 1);
   // Recent fights are used once they hold twice the minimum; otherwise the game.
-  assert.deepEqual(built.basis, { offense: 'recent', defense: 'game', window: 600 });
+  assert.deepEqual(built.basis, { offense: 'recent', defense: 'game', offenseSeconds: 600, defenseSeconds: null });
   assert.equal(built.outgoingTotal, 3300);
   assert.equal(built.incomingTotal, 4000);
   assert.equal(built.gameOutgoing, 8000);

@@ -63,7 +63,8 @@ export function teammateContext({ player, tracked, own, enemies, staticData, can
   const byName = new Map(combat.outgoing.map((party) => [party.name, party.total]));
   const level = player.level ?? own.me.level;
   return {
-    items, tracked: true, apLean: lean, role, deaths: [], basis: { offense: 'recent', defense: 'recent', window: null },
+    items, tracked: true, apLean: lean, role, deaths: [], basis: { offense: 'recent', defense: 'recent', offenseSeconds: null, defenseSeconds: null },
+    abilities: staticData.abilities?.[player.championId] ?? null, slots: null,
     me: { level, owned, ...effects, front, ranged: RANGED.has(role), ad, ap: number(sheet.ap), bonusAd: number(sheet.bonusAd),
       crit: Math.min(1, number(sheet.crit)), critDamage: 1.75 + number(fromItems.critDamage), attackSpeedBonus: Math.max(0, number(sheet.attackSpeed, 0.65) / 0.65 - 1),
       haste: number(sheet.haste), armor: Math.max(0, number(sheet.armor, 60)), mr: Math.max(0, number(sheet.mr, 40)), hp: sheet.maxHealth,
@@ -95,7 +96,11 @@ export function teammateAdvice({ allies, tracked, own, enemies, squad, data, mod
     if (full) return { ...base, role, note: 'Full build' };
     if (role === 'enchanter') {
       // What a healer gives is not tracked for others, so the stat site answers.
-      const next = site.filter((row) => !context.me.owned.includes(row.id)).sort((a, b) => b.pickRate - a.pickRate)[0];
+      // In ARAM many build these champions for damage. Someone who already
+      // bought healing items is not one of them.
+      const open = site.filter((row) => !context.me.owned.includes(row.id)).sort((a, b) => b.pickRate - a.pickRate);
+      const heals = (id) => data.items[id]?.stats?.healShieldPower > 0;
+      const next = (context.me.owned.some(heals) && open.find((row) => heals(row.id))) || open[0];
       return { ...base, role, pick: next ? { id: next.id, name: data.items[next.id].name, side: 'site', gain: null, cost: data.items[next.id].cost,
         reasons: [`${next.pickRate.toFixed(0)}% of players build it.`] } : null };
     }

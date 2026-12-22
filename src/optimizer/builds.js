@@ -128,7 +128,7 @@ function showAnalysisLine(analysis) {
     return;
   }
   line.dataset.state = '';
-  const span = (side) => (basis[side] === 'recent' ? `the last ${Math.round(basis.window / 60)} minutes` : 'the whole game');
+  const span = (side) => (basis[`${side}Seconds`] ? `the last ${Math.round(basis[`${side}Seconds`] / 60)} minutes` : 'the whole game');
   const parts = [];
   if (enoughDealt) parts.push(`${number.format(sample.dealt)} damage dealt to champions (${span('offense')})`);
   if (enoughTaken) parts.push(`${number.format(sample.taken)} taken from them (${span('defense')})`);

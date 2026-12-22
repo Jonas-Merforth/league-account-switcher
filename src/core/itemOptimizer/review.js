@@ -64,7 +64,8 @@ export function profileBetween(later, earlier) {
     return result;
   }).filter((party) => parts.some((part) => SCHOOLS.some((school) => party[part][school] > 0 || party.raw[part][school] > 0)));
   const scope = { outgoing: side('outgoing', ['attack', 'ability', 'other']), incoming: side('incoming', ['attack', 'other']),
-    fightSeconds: Math.max(0, (later?.game?.fightSeconds || 0) - (earlier?.game?.fightSeconds || 0)), items: {} };
+    fightSeconds: Math.max(0, (later?.game?.fightSeconds || 0) - (earlier?.game?.fightSeconds || 0)), items: {},
+    ...(later?.game?.slots && { slots: Object.fromEntries(Object.entries(later.game.slots).map(([slot, split]) => [slot, minus(split, earlier?.game?.slots?.[slot])])) }) };
   return { window: null, game: scope, recent: scope, deaths: [] };
 }
 
@@ -213,7 +214,7 @@ export function reviewSummary({ summary, champion, data, build, mode }) {
   const body = summary.defense?.stats;
   const pool = itemPool({ build, staticData: data, mode, role, front, apLean: magic });
   const context = {
-    items: data.items, tracked: true, apLean: magic, role, basis: { offense: 'game', defense: 'game', window: null }, sustain: [], deaths: [],
+    items: data.items, tracked: true, apLean: magic, role, basis: { offense: 'game', defense: 'game', offenseSeconds: null, defenseSeconds: null }, sustain: [], deaths: [],
     me: { level: 15, owned: [], items: new Map(), uniques: new Set(), groups: new Map(), apAmp: 0, front, ranged: (own?.attackRange ?? 550) > 300,
       ad: 100 + (magic < 0.5 && !front ? 60 : 0), ap: magic >= 0.5 && !front ? 120 : 0, bonusAd: magic < 0.5 && !front ? 60 : 0, crit: 0, critDamage: 1.75,
       attackSpeedBonus: 0.35, haste: 0, armor: Math.min(100, body?.armor ?? 85), mr: Math.min(70, body?.mr ?? 50), hp: front ? 3200 : 2300,

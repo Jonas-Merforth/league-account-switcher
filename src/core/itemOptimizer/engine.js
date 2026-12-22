@@ -7,11 +7,12 @@
 // survive.
 // Support: how much more healing and shielding teammates would have received.
 //
-// Penetration, resistances and Health follow League's formulas exactly. How
-// far ability damage grows with Attack Damage or Ability Power is a general
-// estimate (the app does not know each ability's ratios), as are the uptimes
-// of conditional effects.
+// Penetration, resistances and Health follow League's formulas exactly, and
+// each ability grows the way the game's own files say. Without those, ability
+// damage grows at a typical rate. The uptimes of conditional effects are
+// estimates.
 
+import { guessedRanks, slotDamage } from './abilityFormulas.js';
 import { damageMultiplier, effectiveResist, giantSlayerBonus } from '../penetrationTracker.js';
 
 // Below these, there is too little tracked champion damage to judge from.
@@ -24,8 +25,9 @@ export const DEFAULT_SELL_SHARE = 0.7;
 const ATTACK_SPEED_UPTIME = 0.75;
 // The same for ability haste: 210 purchases gave 0.74 (± 0.18).
 const HASTE_UPTIME = 0.6;
-// Share of max Health a target still has when an attack effect hits it.
-const AVERAGE_CURRENT_HEALTH = 0.4;
+// Share of max Health a target still has when an attack effect hits it. In 72
+// recorded games it was 0.58, a little less counting what the attack itself takes.
+const AVERAGE_CURRENT_HEALTH = 0.5;
 // Attack effects also ride on abilities that count as attacks, and with
 // Guinsoo's Rageblade every third attack applies them twice.
 const ON_HIT_RATE = 1.3;
@@ -55,9 +57,10 @@ const PROC_WINDOWS = [6, 10, 15, 30, 60];
 const PROC_KINDS = ['healthBurn', 'abilityBurn', 'currentHealthOnHit', 'onHit', 'nthAttack', 'maxHealthOnHit', 'spellblade', 'cooldownProc', 'maxHealthProc',
   'ultimateProc', 'aura', 'drain', 'thorns'];
 
-// An ability's damage is base + ratio × stat. These are the typical base per
-// point of ratio at a level, so stat / (K + stat) is the share that scales.
-// Fitted to recorded hits right before and after an item purchase.
+// For abilities whose own numbers are not known. Damage is base + ratio ×
+// stat, and these are the typical base per point of ratio at a level, so
+// stat / (K + stat) is the share that scales. Fitted to recorded hits right
+// before and after an item purchase.
 const abilityPowerBase = (level) => 110 + 9 * level;
 const bonusAttackDamageBase = (level) => 50 + 9 * level;
 
@@ -239,6 +242,58 @@ export function baseline(context) {
   return { targets: list, total: list.reduce((sum, { amount }) => sum + amount, 0) };
 }
 
+const ABILITY_SLOTS = ['Q', 'W', 'E', 'R', 'P'];
+
+const formulaStats = (body) => ({ ap: body.ap, ad: body.ad, bonusAd: body.bonusAd, baseAd: Math.max(0, body.ad - body.bonusAd),
+  hp: body.hp, bonusHp: body.bonusHp, baseHp: Math.max(0, body.hp - body.bonusHp),
+  armor: body.armor, bonusArmor: body.bonusArmor, baseArmor: Math.max(0, body.armor - body.bonusArmor),
+  mr: body.mr, bonusMr: body.bonusMr, baseMr: Math.max(0, body.mr - body.bonusMr), crit: body.crit, critDamage: body.critDamage });
+
+// How much one ability's damage of a type grows from today's stats to `next`.
+// Null when its formula is not known.
+function slotGain(slot, school, next, context) {
+  const { me, abilities } = context;
+  const known = abilities?.[slot];
+  if (!known) return null;
+  if (known.every((entry) => entry.school && entry.school !== school)) {
+    // Physical damage the text does not mention is the attack that carries
+    // the ability.
+    return school === 'physical' ? next.ad / Math.max(1, me.ad) : null;
+  }
+  const { level } = me;
+  const rank = me.ranks?.[slot] ?? guessedRanks(level)[slot];
+  const health = context.outgoing.reduce((sum, target) => sum + target.maxHealth, 0) / Math.max(1, context.outgoing.length) || 2500;
+  const damage = (body) => slotDamage(abilities, slot, school, { rank, level, stats: formulaStats(body) }, health);
+  const today = damage(me);
+  const after = today && damage(next);
+  return after ? after / today : null;
+}
+
+// The same for all ability damage of a type, by what each ability dealt.
+// `typical` is the growth of an ability without a known formula.
+function abilityGrowth(school, typical, next, context) {
+  const { slots, abilities } = context;
+  if (!abilities) return typical;
+  let weight = 0;
+  let grown = 0;
+  if (slots) {
+    for (const [slot, split] of Object.entries(slots)) {
+      const amount = split[school] || 0;
+      if (!(amount > 0)) continue;
+      weight += amount;
+      grown += amount * (slotGain(slot, school, next, context) ?? typical);
+    }
+    return weight > 0 ? grown / weight : typical;
+  }
+  // Nobody counted this player's abilities one by one, so all count the same.
+  for (const slot of ABILITY_SLOTS) {
+    if (!abilities[slot]?.some((entry) => entry.school === school)) continue;
+    weight++;
+    grown += slotGain(slot, school, next, context) ?? typical;
+  }
+  return weight > 0 ? grown / weight : typical;
+}
+
 // Total champion damage the tracked hits would have dealt with these numbers.
 function dealtWith(next, context) {
   const { me, apLean } = context;
@@ -256,7 +311,8 @@ function dealtWith(next, context) {
   const adGain = (next.ad - me.ad) / (bonusAttackDamageBase(level) + me.bonusAd);
   const hasteGain = 1 + HASTE_UPTIME * ((100 + next.haste) / (100 + me.haste) - 1);
   const mixed = 1 + apLean * apGain + (1 - apLean) * adGain;
-  const abilityGain = { physical: 1 + (apLean > 0.8 ? apGain : adGain), magic: mixed, true: mixed };
+  const typical = { physical: 1 + (apLean > 0.8 ? apGain : adGain), magic: mixed, true: mixed };
+  const abilityGain = Object.fromEntries(SCHOOLS.map((school) => [school, abilityGrowth(school, typical[school], next, context)]));
   const schoolAmp = { physical: 1, magic: amp('magic') * amp('magicTrue'), true: amp('magicTrue') };
   const rangedOr = (effect, melee, ranged) => (me.ranged ? effect[ranged] : effect[melee]);
   const rangedMod = (effect) => (me.ranged ? effect.rangedMod ?? 1 : 1);
@@ -442,7 +498,8 @@ function offense(plan, context, base) {
 }
 
 function defense(plan, context, base) {
-  if (context.incomingTotal < MIN_INCOMING) return null;
+  // How much was seen, not how much it comes to over another stretch of time.
+  if ((context.incomingSeen ?? context.incomingTotal) < MIN_INCOMING) return null;
   const start = takenWith(unchanged(context), context, base.total);
   const weight = context.me.front ? FRONT_RESIST_WEIGHT : 1;
   // How much more enemy damage it takes to bring the player down.
@@ -540,9 +597,11 @@ export function contextAfter(plan, context) {
     return { ...target, attack: scaled(target.attack, factor), ability: scaled(target.ability, factor), other: scaled(target.other, factor),
       ...(target.raw && { raw: Object.fromEntries(Object.entries(target.raw).map(([part, split]) => [part, rawParts(split)])) }) };
   });
+  const slots = context.slots && Object.fromEntries(Object.entries(context.slots).map(([slot, split]) => [slot,
+    Object.fromEntries(SCHOOLS.map((school) => [school, (split[school] || 0) * (slotGain(slot, school, next, context) ?? 1)]))]));
   const itemDamage = context.itemDamage && Object.fromEntries(Object.entries(context.itemDamage).filter(([id]) => next.owned.includes(Number(id))));
   return {
-    ...context, outgoing, itemDamage, measured: context.measured ?? { dealt: context.outgoingTotal }, outgoingTotal: dealt.total, gameOutgoing: context.gameOutgoing * (before.total > 0 ? dealt.total / before.total : 1),
+    ...context, outgoing, itemDamage, slots, measured: context.measured ?? { dealt: context.outgoingTotal }, outgoingTotal: dealt.total, gameOutgoing: context.gameOutgoing * (before.total > 0 ? dealt.total / before.total : 1),
     me: { ...me, owned: next.owned, items, uniques, groups, apAmp,
       ad: next.ad, ap: next.ap, bonusAd: next.bonusAd, crit: next.crit, critDamage: next.critDamage, attackSpeedBonus: next.attackSpeed - 1,
       haste: next.haste, armor: next.armor, mr: next.mr, hp: next.hp, bonusArmor: next.bonusArmor, bonusMr: next.bonusMr, bonusHp: next.bonusHp,

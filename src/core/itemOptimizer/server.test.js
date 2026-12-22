@@ -47,7 +47,7 @@ function request(url, { host, headers = {}, method = 'GET' } = {}) {
   });
 }
 
-async function setup(t, { game, builds, tracked, matchup, games = null, trend, data = staticData } = {}) {
+async function setup(t, { game, builds, tracked, matchup, games = null, trend, abilities = null, data = staticData } = {}) {
   const pageDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'optimizer-page-'));
   fs.writeFileSync(path.join(pageDirectory, 'index.html'), '<!doctype html><title>Item Optimizer</title>');
   fs.writeFileSync(path.join(pageDirectory, 'optimizer.js'), 'export {};');
@@ -56,7 +56,7 @@ async function setup(t, { game, builds, tracked, matchup, games = null, trend, d
   const asked = [];
   const server = new OptimizerServer({
     pageDirectory, port: 0,
-    staticData: { get: async () => data },
+    staticData: { get: async () => data }, abilities,
     builds: { get: builds || (async (input) => { asked.push(input); return build; }), matchup: matchup || (async () => null) },
     readTracked: tracked || (() => null),
     ...(trend && { readTrend: trend }),
@@ -272,6 +272,26 @@ test('the analysis values site items and counter items against the tracked game'
   assert.equal(byId.has(3026), false);
   // A pure tank item is no answer for a mage either.
   assert.equal(byId.has(3143), false);
+});
+
+test('the analysis uses the ability formulas of the champion being played', async (t) => {
+  const side = analysisTracked().profile.game;
+  const own = Object.values(side.outgoing[0].ability).reduce((sum, amount) => sum + amount, 0);
+  const slots = { Q: side.outgoing[0].ability };
+  const tracked = () => { const state = analysisTracked(); state.profile = { ...state.profile, game: { ...side, slots }, recent: { ...side, slots } }; return state; };
+  const asked = [];
+  const table = {};
+  const abilities = { table, load: async (champion, version) => { asked.push([champion.id, version]); table[103] = { Q: [{ school: 'magic', node: 100 }] }; } };
+  const options = { data: analysisData, game: async () => analysisGame, tracked, builds: async () => build };
+  const gain = async (extra) => {
+    const { url } = await setup(t, { ...options, ...extra });
+    return (await request(`${url}api/analysis`)).json.items.find((item) => item.id === 3157).offense.parts.stats;
+  };
+  assert.ok(own > 0);
+  // An ability that does not grow gains nothing from Ability Power.
+  assert.ok(await gain({}) > 0.05);
+  assert.ok(Math.abs(await gain({ abilities })) < 0.02);
+  assert.deepEqual(asked[0], [103, analysisData.version]);
 });
 
 test('without tracking the analysis lists the items but gives no numbers', async (t) => {

@@ -39,6 +39,7 @@ export function compactGame(data) {
   return {
     gameData: pick(data.gameData, ['gameMode', 'mapNumber', 'mapName', 'gameTime']),
     level: active.level ?? me.level, gold: active.currentGold, stats: active.championStats ? pick(active.championStats, STATS) : null,
+    ranks: Object.fromEntries(['Q', 'W', 'E', 'R'].map((slot) => [slot, active.abilities?.[slot]?.abilityLevel]).filter(([, rank]) => Number.isInteger(rank))),
     players: data.allPlayers.map((player) => ({ champion: player.championName, model: championModelName(player), team: player.team,
       ...(player === me && { you: true }), ...(player.position && { position: player.position }), level: player.level, items: itemIds(player) }))
   };
@@ -49,7 +50,8 @@ export function restoreGame(saved) {
   if (!saved?.players) return null;
   return {
     gameData: saved.gameData || {},
-    activePlayer: { riotId: 'you', level: saved.level, currentGold: saved.gold, championStats: saved.stats },
+    activePlayer: { riotId: 'you', level: saved.level, currentGold: saved.gold, championStats: saved.stats,
+      abilities: Object.fromEntries(Object.entries(saved.ranks || {}).map(([slot, abilityLevel]) => [slot, { abilityLevel }])) },
     allPlayers: saved.players.map((player, index) => ({ riotId: player.you ? 'you' : `player ${index}`, championName: player.champion,
       rawChampionName: player.model ? `game_character_displayname_${player.model}` : undefined, team: player.team, position: player.position,
       level: player.level, items: (player.items || []).map((itemID) => ({ itemID })) }))

@@ -138,7 +138,8 @@ button next to the tabs or from the **...** menu. It needs tracking to be on in 
   your class and the game marked, the reason, and what your gold buys towards it right now.
 - The best order for your next three items, and a swap once your build is full.
 - Every item ranked by what it would add against these enemies: your real hits against their current
-  Armor, Magic Resist and Health, and their hits against yours.
+  Armor, Magic Resist and Health, and their hits against yours. How much each of your abilities gains
+  from an item comes from the game's own files.
 - **Enemies** with their items and what they will probably buy next, and one suggestion per teammate.
 - **What if**: put any six items together and see what they change.
 - **Past games**: every item you bought, judged by what was known then and by what came after, and
@@ -182,8 +183,8 @@ the next League restart. **Deep-clean visible dots** clears those right away whi
 Passwords, saved sessions and chat history are encrypted with Windows' built-in protection (DPAPI).
 Only your Windows user on this PC can read them, and nothing is uploaded. The app only talks to Riot's
 services and to the Riot Client and League client running on your PC. The Item Optimizer also reads
-build statistics from Lolalytics and U.GG and item data from CommunityDragon. It only asks for a
-champion, role, rank bracket and patch, never with anything about you.
+build statistics from Lolalytics and U.GG and item and ability data from CommunityDragon. It only
+asks for a champion, role, rank bracket and patch, never with anything about you.
 
 Accounts are stored in `%AppData%\LeagueClientAutomation`. The League Client Automation app uses
 the same folder, so accounts added in one show up in the other. Don't switch in both apps at the same time.

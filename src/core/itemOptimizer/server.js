@@ -36,10 +36,11 @@ class RequestError extends Error {
 // The Item Optimizer page, served to the user's own browser. It listens on
 // this computer only and answers read-only requests.
 export class OptimizerServer {
-  constructor({ pageDirectory, builds, staticData, readGame, readTracked = () => null, readTrend = () => [], games = null, port = OPTIMIZER_PORT, log = () => {} }) {
+  constructor({ pageDirectory, builds, staticData, abilities = null, readGame, readTracked = () => null, readTrend = () => [], games = null, port = OPTIMIZER_PORT, log = () => {} }) {
     this.pageDirectory = pageDirectory;
     this.builds = builds;
     this.staticData = staticData;
+    this.abilities = abilities;
     this.readGame = readGame;
     this.readTracked = readTracked;
     this.readTrend = readTrend;
@@ -202,10 +203,19 @@ export class OptimizerServer {
     return result;
   }
 
+  // The game data with the ability formulas of `champion`. Those of `others`
+  // follow in the background.
+  async dataWithAbilities(data, champion, others = []) {
+    if (!this.abilities) return data;
+    for (const other of others) void this.abilities.load(other, data.version);
+    await this.abilities.load(champion, data.version);
+    return { ...data, abilities: this.abilities.table };
+  }
+
   // Every candidate item for the champion in the running game, valued
   // against that game.
   async analyze(params) {
-    const data = await this.staticData.get();
+    const names = await this.staticData.get();
     const state = await this.liveState();
     const game = this.live.game;
     const me = state?.inGame ? state.me : null;
@@ -213,6 +223,8 @@ export class OptimizerServer {
       this.contexts.delete('live');
       return { inGame: false };
     }
+    const data = await this.dataWithAbilities(names, { id: me.championId, alias: me.alias },
+      state.allies.filter((ally) => ally.championId && ally.alias).map((ally) => ({ id: ally.championId, alias: ally.alias })));
     const lane = params.get('lane') || me.lane || null;
     const tier = params.get('tier') || DEFAULT_TIER;
     let build = null;
@@ -293,15 +305,16 @@ export class OptimizerServer {
     return entry.result;
   }
 
-  async reviewOf(game, data, tier) {
+  async reviewOf(game, names, tier) {
     const log = this.games.log(game.recordings.map((part) => part.id));
     const moment = log && (log.visits[0] || log.end);
     const summary = moment ? null : this.games.summary(game.id);
     if (!moment && !summary) throw new RequestError(404, 'This game has nothing to review.');
-    const state = moment ? summarizeLiveGame(restoreGame(moment.game), data.champions) : null;
+    const state = moment ? summarizeLiveGame(restoreGame(moment.game), names.champions) : null;
     const own = summary?.gold?.teams?.flatMap((team) => team.players).find((player) => player.you);
-    const champion = state?.me?.championId ? data.champions.find((entry) => entry.id === state.me.championId) : this.championNamed(data, game.champion);
+    const champion = state?.me?.championId ? names.champions.find((entry) => entry.id === state.me.championId) : this.championNamed(names, game.champion);
     if (!champion) throw new RequestError(404, 'The champion of this game is unknown.');
+    const data = await this.dataWithAbilities(names, champion);
     const mode = state ? state.mode : summary.healing?.aram === false || own?.position ? 'ranked' : 'aram';
     const lane = state ? state.me.lane : laneFromPosition(own?.position);
     let build = null;

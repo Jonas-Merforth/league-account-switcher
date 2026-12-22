@@ -8,6 +8,7 @@ import { isAramGame } from '../goldTracker.js';
 import { estimatedBaseHealth, normalizeLivePercentPen } from '../penetrationTracker.js';
 import { MIN_INCOMING, MIN_OUTGOING } from './engine.js';
 import { itemEffects } from './itemEffects.js';
+import { guessedRanks } from './abilityFormulas.js';
 import { abilityPowerLean, classify } from './roles.js';
 
 export { abilityPowerLean };
@@ -104,11 +105,22 @@ export function findLocalPlayer(game) {
     (active?.summonerName && player.summonerName === active.summonerName)) || null;
 }
 
-const rolesOf = (player, staticData) => {
+const championOf = (player, staticData) => {
   const model = String(championModelName(player) || '').toLowerCase();
   return (staticData.champions || []).find((champion) => champion.alias?.toLowerCase() === model ||
-    champion.name === player?.championName)?.roles || [];
+    champion.name === player?.championName) || null;
 };
+
+// League says the player's own ability ranks. Saved games from before they
+// were kept get the usual ones for the level.
+export function abilityRanks(abilities, level) {
+  const ranks = guessedRanks(level);
+  for (const slot of ['Q', 'W', 'E', 'R']) {
+    const known = abilities?.[slot]?.abilityLevel;
+    if (Number.isInteger(known) && known >= 0) ranks[slot] = Math.max(1, known);
+  }
+  return ranks;
+}
 
 // An enemy's resistances and Health: what the tracker saw, else base stats by
 // level plus their items.
@@ -121,6 +133,15 @@ export function enemyBody({ known, ids = [], level, items }) {
     maxHealth: number(known?.maxHealth, (estimatedBaseHealth(level) || 600) + bonusHealth),
     bonusHealth, estimated: !known
   };
+}
+
+// One enemy's damage to the player as it would add up over another amount of
+// fighting.
+function atPace(party, factor) {
+  const split = (parts) => parts && Object.fromEntries(Object.entries(parts).map(([school, amount]) => [school, amount * factor]));
+  return { ...party, attack: split(party.attack), other: split(party.other),
+    ...(party.raw && { raw: { attack: split(party.raw.attack), other: split(party.raw.other) } }),
+    attackHits: party.attackHits * factor, otherHits: party.otherHits * factor };
 }
 
 // `game` is League's Live Client Data; `tracked` is the recorder's optimizer
@@ -141,6 +162,7 @@ export function buildContext({ game, tracked, staticData, candidates, basis = nu
   const critDamage = number(stats.critDamage);
   const { items: ownedItems, uniques, groups, apAmp } = ownedEffects(owned, staticData);
   const lean = abilityPowerLean(candidates, items, owned) ?? 0.5;
+  const champion = championOf(me, staticData);
 
   const enemies = players.filter((player) => player.team !== me.team);
   const byName = (list) => new Map((list || []).map((entry) => [entry.name, entry]));
@@ -151,25 +173,29 @@ export function buildContext({ game, tracked, staticData, candidates, basis = nu
 
   // Recent fights say more about what to buy now, once there is enough of them.
   const profile = tracked?.profile;
+  const guessedFights = number(tracked?.gameTime) * FIGHT_TIME_SHARE;
+  const gameFights = number(profile?.game?.fightSeconds, guessedFights) || guessedFights;
   const pick = (side, parts, minimum) => {
-    const recent = profile?.recent?.[side] || [];
-    const total = recent.reduce((amount, party) => amount + partyTotal(party, parts), 0);
-    return basis !== 'game' && total >= minimum * 2 ? { basis: 'recent', parties: recent } : { basis: 'game', parties: profile?.game?.[side] || [] };
+    const enough = (scope) => (profile?.[scope]?.[side] || []).reduce((amount, party) => amount + partyTotal(party, parts), 0) >= minimum * 2;
+    const scope = basis === 'game' ? 'game' : ['close', 'recent'].find(enough) ?? 'game';
+    return { basis: scope, parties: profile?.[scope]?.[side] || [], fightSeconds: number(profile?.[scope]?.fightSeconds, 0) || gameFights };
   };
+  const secondsOf = (scope) => ({ close: profile?.closeWindow, recent: profile?.window })[scope] ?? null;
   const dealt = pick('outgoing', ['attack', 'ability', 'other'], MIN_OUTGOING);
   const taken = pick('incoming', ['attack', 'other'], MIN_INCOMING);
 
   const outgoing = dealt.parties.map((party) => ({ ...party,
     ...enemyBody({ known: resists.get(party.name), ids: enemyItems.get(party.name) || [], level: enemyLevel.get(party.name) || level, items }) }));
-  const incoming = taken.parties.map((party) => ({ ...party, ...enemyOffense(enemyItems.get(party.name) || [], items) }));
+  // Both sides over the same time in fights, so what the player heals by
+  // dealing damage is weighed against the damage taken meanwhile.
+  const sameTime = dealt.basis !== taken.basis && dealt.fightSeconds > 0 && taken.fightSeconds > 0 ? dealt.fightSeconds / taken.fightSeconds : 1;
+  const incoming = taken.parties.map((party) => ({ ...(sameTime === 1 ? party : atPace(party, sameTime)), ...enemyOffense(enemyItems.get(party.name) || [], items) }));
 
   // Healing and shields are whole-game numbers, so they are weighed against
   // the whole game's damage.
   const gameDealt = new Map((profile?.game?.outgoing || []).map((party) =>
     [party.name, partyTotal(party, ['attack', 'ability', 'other'])]));
   const gameHits = new Map((profile?.game?.incoming || []).map((party) => [party.name, party.attackHits]));
-  const guessedFights = number(tracked?.gameTime) * FIGHT_TIME_SHARE;
-  const gameFights = number(profile?.game?.fightSeconds, guessedFights) || guessedFights;
   const sustain = [...healing.values()].map((enemy) => {
     const takenByEnemy = number(enemy.combatTaken, number(enemy.taken));
     return {
@@ -192,7 +218,7 @@ export function buildContext({ game, tracked, staticData, candidates, basis = nu
   const gameOutgoing = [...gameDealt.values()].reduce((amount, value) => amount + value, 0);
   const givenToAllies = number(mine?.allies) + number(mine?.shieldAllies);
   const minutes = Math.max(1, number(tracked?.gameTime, 60) / 60);
-  const kind = tracked?.role?.role ? tracked.role : classify({ roles: rolesOf(me, staticData), inventory: owned, items,
+  const kind = tracked?.role?.role ? tracked.role : classify({ roles: champion?.roles || [], inventory: owned, items,
     support: givenToAllies / minutes, damage: gameOutgoing / minutes });
 
   return {
@@ -200,9 +226,12 @@ export function buildContext({ game, tracked, staticData, candidates, basis = nu
     tracked: !!profile,
     apLean: lean,
     role: kind?.role ?? null,
-    basis: { offense: dealt.basis, defense: taken.basis, window: profile?.window ?? null },
+    basis: { offense: dealt.basis, defense: taken.basis, offenseSeconds: secondsOf(dealt.basis), defenseSeconds: secondsOf(taken.basis) },
+    // How each ability grows, and how much of the damage each one dealt.
+    abilities: staticData.abilities?.[champion?.id] ?? null,
+    slots: profile?.[dealt.basis]?.slots ?? null,
     me: {
-      level, owned, items: ownedItems, uniques, groups, apAmp,
+      level, ranks: abilityRanks(active.abilities, level), owned, items: ownedItems, uniques, groups, apAmp,
       front: !!kind?.front,
       ranged: number(stats.attackRange, 550) > MELEE_MAX_RANGE,
       ad, ap,
@@ -218,10 +247,10 @@ export function buildContext({ game, tracked, staticData, candidates, basis = nu
       healShieldPower: number(fromItems.healShieldPower),
       pen: ownPen(stats)
     },
-    outgoing, incoming, sustain, outgoingTotal, incomingTotal, gameOutgoing,
-    fightSeconds: number((dealt.basis === 'recent' ? profile?.recent : profile?.game)?.fightSeconds, 0) || gameFights,
+    outgoing, incoming, sustain, outgoingTotal, incomingTotal, incomingSeen: incomingTotal / sameTime, gameOutgoing,
+    fightSeconds: dealt.fightSeconds,
     // What owned item effects dealt in the same fights.
-    itemDamage: (dealt.basis === 'recent' ? profile?.recent : profile?.game)?.items ?? null,
+    itemDamage: profile?.[dealt.basis]?.items ?? null,
     // Lifesteal only works on basic attacks.
     attackShare: outgoingTotal > 0 ? outgoing.reduce((amount, party) => amount + sum(party.attack), 0) / outgoingTotal : 0,
     support: givenToAllies > 0 ? { amount: givenToAllies, fightSeconds: gameFights } : null,

@@ -7,6 +7,7 @@ import { AccountManager, probeSignedIn } from '../core/accountManager.js';
 import { createUpdater } from './updater.js';
 import { LcuClient } from '../core/lcu.js';
 import { DamageRecorder, readLiveGame } from '../core/damageRecorder.js';
+import { AbilityData } from '../core/itemOptimizer/abilityData.js';
 import { BuildDataService } from '../core/itemOptimizer/buildData.js';
 import { JsonCache } from '../core/itemOptimizer/jsonCache.js';
 import { OptimizerServer } from '../core/itemOptimizer/server.js';
@@ -133,6 +134,7 @@ const optimizerServer = new OptimizerServer({
   pageDirectory: OPTIMIZER_PAGE,
   builds: new BuildDataService({ cache: optimizerCache, log }),
   staticData: new StaticData({ cache: optimizerCache }),
+  abilities: new AbilityData({ cache: optimizerCache }),
   readGame: readLiveGame,
   // A finished recording says nothing about a game that is not tracked.
   readTracked: () => (settings.liveClientFeatures && !damageRecorder.finalized ? damageRecorder.optimizerSnapshot() : null),
