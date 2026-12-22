@@ -22,7 +22,7 @@ let goldView = 'team';
 let healingView = 'healing';
 let penView = '';
 let rankView = RANK_STATS[0].id;
-let layoutView = 'detailed';
+let layoutView = 'compact';
 let refreshQueued = false;
 let lastState = null;
 let recording = null;
@@ -1286,7 +1286,7 @@ function watchGlanceSize() {
 
 // Compact and Detailed show the same game. Only the visible one is drawn.
 function setLayoutView(view) {
-  layoutView = view === 'compact' ? 'compact' : 'detailed';
+  layoutView = view === 'detailed' ? 'detailed' : 'compact';
   const compact = layoutView === 'compact';
   get('damageTabPanel').dataset.view = layoutView;
   get('damageGlance').classList.toggle('hidden', !compact);
@@ -1726,7 +1726,7 @@ export function setDamagePanelActive(active) {
       label.append(option, text);
       return label;
     }));
-    try { setLayoutView(localStorage.getItem('damageLayout')); } catch { setLayoutView('detailed'); }
+    try { setLayoutView(localStorage.getItem('damageLayout')); } catch { setLayoutView('compact'); }
     for (const option of document.querySelectorAll('[name="damageLayout"]')) {
       option.setAttribute('aria-description', option.closest('label').title);
       option.addEventListener('change', () => {

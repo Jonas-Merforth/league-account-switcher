@@ -107,7 +107,7 @@ starts matchmaking for the whole lobby without waiting for them. Leaders can tur
 ### Live Stats
 
 The **Live Stats** tab tracks your match stats while you play. It is made for a second screen:
-**Compact** fits the game on one screen and shows more the bigger the window gets, **Detailed** shows
+**Compact** has what matters most on one screen and the rest below it, **Detailed** shows
 every card and uses the full width of a big monitor.
 
 - **What to do next**: which item gives you the most for its price, anti-heal and anti-shield when

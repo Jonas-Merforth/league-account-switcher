@@ -241,6 +241,13 @@ function steady(key, rows, value, margin) {
   return order;
 }
 
+const TO_KILL = 'How much damage you have to deal to kill them from full Health, counted before their Armor and Magic Resist reduce it.';
+function killCell(row) {
+  const cell = span('glance-kill', row.needed != null ? short(Math.round(row.needed / 100) * 100) : '—');
+  if (row.needed != null) cell.title = `${row.name}: you have to deal about ${whole.format(Math.round(row.needed / 100) * 100)} damage to kill them from full Health, counted before their Armor and Magic Resist reduce it. The lower, the easier to kill.`;
+  return cell;
+}
+
 const BOARDS = {
   enemies(state, { role, roomy }) {
     const rows = enemyBoard(state);
@@ -252,11 +259,11 @@ const BOARDS = {
     const top = Math.max(0.01, ...rows.map(threat));
     return board('enemies', 'Enemies', roomy ? 'has-stats' : 'has-value', [['Enemies'], roomy && ['AR · MR', 'Armor and Magic Resist right now'], roomy && ['K/D/A'],
       ['Hits you', 'Share of all damage you took, by damage type'],
-      ['To kill', 'How much of your damage it takes to kill them from full Health, before their Armor and Magic Resist']].filter(Boolean), order.map((row) => line('group-enemy', [
+      ['To kill', `${TO_KILL} The lower, the easier to kill.`]].filter(Boolean), order.map((row) => line('group-enemy', [
       nameCell(row, [row.heals >= NOTE_SHARE && [`heals ${percentOf(row.heals)}`, 'heal'], row.shields >= NOTE_SHARE && [`shields ${percentOf(row.shields)}`, 'shield']]),
       roomy && resists(row), roomy && span('glance-num', row.score || '—'),
       hitCell(typeBar(row.hits?.types, threat(row) / top), row.hits ? percentOf(row.hits.share) : '—'),
-      span('glance-kill', row.needed != null ? short(Math.round(row.needed / 100) * 100) : '—')],
+      killCell(row)],
     [row.name, row.armor != null && `${Math.round(row.armor)} Armor`, row.mr != null && `${Math.round(row.mr)} Magic Resist`,
       row.blocked != null && `blocks ${percentOf(row.blocked)} of your damage`, row.hits && `dealt ${whole.format(row.hits.amount)} to you`,
       row.heals != null && `healed back ${percentOf(row.heals)} in fights`].filter(Boolean).join(' · '))));
@@ -384,8 +391,18 @@ function boardFor(id, state, context) {
   empty.style.flexGrow = String(BOARD_HEIGHTS[id]);
   const head = element('div', 'glance-row glance-head');
   head.append(span(null, names[id]));
-  empty.append(head, element('p', null, !context.live ? 'Not recorded for this game.' : id === 'fight' ? 'No champion fight yet.' : 'Shows up once the data is in.'));
+  empty.append(head, element('p', null, id === 'fight' ? 'No champion fight yet.' : 'Shows up once the data is in.'));
   return empty;
+}
+
+// The lines that did not fit on the first screen. Prices still count what is above.
+function moreAdvice(decisions, state, live, steps) {
+  if (decisions.length <= steps) return [];
+  const next = element('section', 'glance-next');
+  next.setAttribute('aria-label', 'More advice');
+  const lines = shortAdviceList(decisions, { live, unspent: goldStanding(state)?.unspent });
+  next.append(...decisions.slice(steps).map((decision, index) => step(decision, lines[steps + index])));
+  return [next];
 }
 
 function advice(decisions, state, live, steps) {
@@ -425,18 +442,21 @@ export function renderGlance(box, state, { decisions = [], live = false } = {}) 
     morphChildren(box, [wait]);
     return;
   }
-  const boards = boardOrder(role).filter((id) => id !== 'defense' || state.defense);
+  // A finished game gets no more data, so a board without any only takes room.
+  const boards = boardOrder(role).filter((id) => (id !== 'defense' || state.defense) && (live || BOARDS[id](state, { role })));
   // Dragon and Baron exist for the whole game on the Rift, so their line has its place from the start.
   const objectives = !!(live && state.objectives?.dragon);
-  const key = [box.clientWidth, box.clientHeight, objectives, ...boards].join('|');
+  const width = box.clientWidth - (parseFloat(getComputedStyle(box).paddingRight) || 0);
+  const key = [width, box.clientHeight, objectives, ...boards].join('|');
   if (key !== planned) {
-    plan = planGlance({ width: box.clientWidth, height: box.clientHeight, boards, objectives });
+    plan = planGlance({ width, height: box.clientHeight, boards, objectives });
     planned = key;
   }
   if (!plan) return;
   const grid = element('div', `glance-grid${plan.columns.length > 1 ? ' is-wide' : ''}${plan.scroll ? ' can-scroll' : ''}`);
   grid.style.fontSize = `${plan.font}px`;
-  grid.append(...plan.columns.map((ids) => {
+  if (plan.peek) grid.style.minHeight = `calc(100% - ${plan.peek.toFixed(2)}em)`;
+  const columnOf = (ids) => {
     const column = element('div', 'glance-col');
     column.append(...ids.map((id) => {
       if (id === 'next') return advice(decisions, state, live, plan.steps);
@@ -446,6 +466,13 @@ export function renderGlance(box, state, { decisions = [], live = false } = {}) 
       return numbers;
     }));
     return column;
-  }));
-  morphChildren(box, [grid]);
+  };
+  grid.append(...plan.columns.map(columnOf));
+  const more = moreAdvice(decisions, state, live, plan.steps);
+  if (!plan.rest.length && !more.length) { morphChildren(box, [grid]); return; }
+  const rest = element('div', `glance-grid glance-rest${plan.columns.length > 1 ? ' is-wide' : ''}`);
+  rest.style.fontSize = `${plan.font}px`;
+  rest.append(...(plan.rest.length ? plan.rest : [[]]).map(columnOf));
+  rest.firstChild.prepend(...more);
+  morphChildren(box, [grid, rest]);
 }

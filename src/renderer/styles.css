@@ -487,16 +487,24 @@
 .glance {
   --good: #45d483;
   --bad: #f0798a;
-  flex: 1; min-height: 0; overflow: auto;
+  flex: 1; min-height: 0; overflow: hidden auto;
+  /* The scrollbar has its place next to the boards, so they never change width. */
+  scrollbar-gutter: stable; margin-right: -14px; padding-right: 4px;
 }
 .glance.hidden { display: none; }
 /* glancePlan.js sets the text size and the columns. Everything inside is sized in em. */
-.glance-grid { height: 100%; display: flex; gap: .65em; }
+/* The first screen fills the window, and grows if its rows need more than that. */
+.glance-grid { min-height: 100%; display: flex; gap: .65em; }
 .glance-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: .65em; }
-.glance-grid.can-scroll { height: auto; min-height: 100%; }
 .can-scroll .glance-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .can-scroll .glance-board { flex: none; }
 .can-scroll .glance-row:not(.glance-head) { min-height: 2.8em; }
+/* What does not fit the first screen, at its natural height. */
+.glance-grid.glance-rest { min-height: 0; margin-top: .65em; }
+.glance-rest .glance-board { flex: none; min-height: auto; }
+.glance-grid.glance-rest .glance-row:not(.glance-head) { min-height: 2.7em; }
+.glance-rest .glance-places { flex: none; grid-auto-rows: 2.4em; }
+.glance-rest .is-empty p { padding: 1.6em 0; }
 .glance-next { flex: none; display: flex; flex-direction: column; gap: .5em; min-width: 0; }
 .glance-step {
   display: flex; align-items: center; gap: .8em; width: 100%; min-height: 4.1em;
@@ -604,6 +612,7 @@
 .glance-fill [data-type="physical"] { background: var(--dmg-physical); }
 .glance-fill [data-type="magic"] { background: var(--dmg-magic); }
 .glance-fill [data-type="true"] { background: var(--dmg-true); }
+.glance :is(.glance-kill, .glance-head span)[title] { cursor: help; }
 .glance-kill { text-align: right; font-size: 1.05em; font-weight: 650; font-variant-numeric: tabular-nums; }
 .glance-num { color: #c3ccd5; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .glance-num i { font-style: normal; }

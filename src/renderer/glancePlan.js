@@ -1,8 +1,13 @@
 // Which boards the Compact view shows, in how many columns and at what text
 // size. A bigger window gets more boards first and bigger text second. Every
 // board has a fixed height in em, so the plan depends on the window and the
-// class, never on live numbers, and nothing moves during a game. Pure.
+// class, never on live numbers, and nothing moves during a game. What does not
+// fit the first screen follows below it. Pure.
 const GAP = 0.65;
+// The next board looks in at the bottom edge, so it is clear that there is more.
+const PEEK = 2.4;
+// The rows of the first board can get this much tighter.
+const FIRST_SLACK = 3;
 const MAX_FONT = 22;
 // Side by side, text has to be a bit larger to stay easy to scan.
 const MIN_FONT = { single: 12.2, columns: 13.4 };
@@ -19,7 +24,7 @@ const OBJECTIVES = 2.6;
 // Heights in em: a title and five rows for most.
 export const BOARD_HEIGHTS = { tiles: 7.2, tilesStacked: 15, enemies: 17.4, team: 15, defense: 12.8, fight: 12.4, gold: 15.6, ranks: 11, sources: 14, threat: 15, healing: 15 };
 
-// What matters most comes first. What does not fit is left out from the end.
+// What matters most comes first. What does not fit comes below the first screen.
 const ORDER = {
   tank: ['enemies', 'defense', 'fight', 'gold', 'team', 'ranks', 'threat', 'sources', 'healing'],
   bruiser: ['enemies', 'defense', 'fight', 'team', 'gold', 'ranks', 'threat', 'sources', 'healing'],
@@ -73,23 +78,38 @@ export function planGlance({ width, height, boards = [], objectives = false }) {
         if (count > 1 && wide < MIN_FONT.columns) break;
         const split = arrange(boards.slice(0, kept), count, heights);
         if (!split) continue;
-        const font = Math.min(MAX_FONT, height / split.tallest, wide);
+        const peek = kept > 1 && kept < boards.length ? PEEK : 0;
+        const font = Math.min(MAX_FONT, height / (split.tallest + peek), wide);
         // Nearly the same size in fewer columns leaves more room per board.
-        if (!best || font > best.font * 1.08) best = { columns: split.columns, font, steps };
+        if (!best || font > best.font * 1.08) best = { columns: split.columns, tallest: split.tallest, font, steps, rest: spread(boards.slice(kept), count) };
       }
       if (!best) continue;
       // The fallback scrolls anyway, so all the advice can stay.
       if (kept <= 1) fallback ??= best;
       const least = best.columns.length > 1 ? MIN_FONT.columns : MIN_FONT.single;
       // The last board gives way a little before a line of advice is left out.
-      if (best.font >= least * (kept <= 1 ? 0.95 : 1)) return finish({ ...best, font: Math.max(least, best.font) }, width);
+      if (best.font >= least * (kept <= 1 ? 0.95 : 1)) return finish({ ...best, font: Math.max(least, best.font) }, width, height);
     }
   }
-  // The smallest window keeps readable text and scrolls the rest.
-  return fallback && { ...finish({ ...fallback, font: MIN_FONT.single }, width), scroll: true };
+  // The smallest window keeps readable text and scrolls from the start.
+  return fallback && { ...finish({ ...fallback, font: MIN_FONT.single }, width, height), scroll: true, peek: 0 };
 }
 
-function finish({ columns, font, steps }, width) {
+// The boards below the first screen, each in the column that is shortest so far.
+function spread(boards, count) {
+  const columns = Array.from({ length: count }, () => []);
+  const ends = new Array(count).fill(0);
+  for (const id of boards) {
+    const column = ends.indexOf(Math.min(...ends));
+    columns[column].push(id);
+    ends[column] += BOARD_HEIGHTS[id] + GAP;
+  }
+  return columns;
+}
+
+function finish({ columns, tallest, font, steps, rest }, width, height) {
   const column = (width / font - (columns.length - 1) * GAP) / columns.length;
-  return { columns, font: Math.floor(font * 20) / 20, steps, roomy: column >= ROOMY_COLUMN, scroll: false };
+  const more = rest.some((ids) => ids.length);
+  const peek = more ? Math.max(0, Math.min(PEEK, height / font - tallest + FIRST_SLACK)) : 0;
+  return { columns, rest: more ? rest : [], font: Math.floor(font * 20) / 20, steps, peek, roomy: column >= ROOMY_COLUMN, scroll: false };
 }

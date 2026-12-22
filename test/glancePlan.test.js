@@ -55,6 +55,21 @@ test('every board appears once, and all of them fit into the height', () => {
   }
 });
 
+test('what does not fit the first screen comes below it, and nothing is lost', () => {
+  for (const role of ['tank', 'bruiser', 'enchanter', 'mage']) {
+    for (const [width, height] of [[372, 300], [452, 515], [452, 1195], [452, 1675], [1048, 1685], [1232, 530], [1888, 875], [2528, 1206]]) {
+      const result = plan(width, height, role);
+      const all = [...shown(result), ...result.rest.flat()].filter((id) => !['next', 'tiles'].includes(id));
+      assert.deepEqual([...all].sort(), [...boardOrder(role)].sort(), `${role} ${width}x${height}`);
+      if (result.rest.length) assert.equal(result.rest.length, result.columns.length);
+      else assert.equal(result.peek, 0);
+    }
+  }
+  // The next board looks in at the bottom, so it is clear that there is more.
+  assert.ok(plan(452, 1195).peek > 2);
+  assert.deepEqual(plan(2528, 1206).rest, []);
+});
+
 test('nothing to measure means no plan', () => {
   assert.equal(planGlance({ width: 0, height: 500, boards: ['enemies'] }), null);
   assert.deepEqual(shown(planGlance({ width: 500, height: 600, boards: [] })), ['next', 'tiles']);
