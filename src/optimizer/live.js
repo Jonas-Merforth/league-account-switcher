@@ -9,7 +9,8 @@ export const SIDES = {
   defense: { title: 'Staying alive', noun: 'time alive', best: 'Best item to stay alive', sub: 'How much more damage it would take to kill you.' },
   support: { title: 'For your team', noun: 'healing and shields', best: 'Best item for your team', sub: 'How much more healing and shielding your team would have got.' }
 };
-const SHOWN = 6;
+// A big monitor has room for more rows.
+const shownRows = () => (window.innerWidth >= 1700 ? 10 : 6);
 const expanded = { first: false, second: false };
 let sandbox = null;
 
@@ -136,14 +137,15 @@ function renderRank(slot, side, view) {
   const blocked = view.items.filter((row) => row.blockedBy);
   $(base).classList.toggle('hidden', !rows.length);
   $(`${base}Sub`).textContent = rows.length ? `${SIDES[side].sub} Sorted by gain per 1,000 gold.` : '';
-  const shown = expanded[slot] ? rows : rows.slice(0, SHOWN);
+  const limit = shownRows();
+  const shown = expanded[slot] ? rows : rows.slice(0, limit);
   const picked = view.picks[side]?.id;
   const hints = new Map(view.hints.filter((hint) => hint.side === side).map((hint) => [hint.id, hint]));
   redraw($(`${base}List`), { shown, picked, more: rows.length, open: expanded[slot], blocked, hints: [...hints.keys()] }, () => [
     ...shown.map((row) => rankRow(row, side, { top: rows[0][side].perGold, picked: row.id === picked, hint: hints.get(row.id) })),
     ...(expanded[slot] ? blocked.map((row) => el('li', { class: 'blocked' }, el('div', { class: 'rank-row' }, [itemIcon(row.id, 32),
       el('span', { class: 'rank-name' }, [el('span', { class: 'rank-title' }, el('b', { text: row.name })), el('small', { text: `Not possible together with ${row.blockedBy}` })])]))) : []),
-    rows.length > SHOWN && el('li', { class: 'more' }, el('button', { type: 'button', class: 'link', text: expanded[slot] ? 'Show fewer' : `Show all ${rows.length}`,
+    rows.length > limit && el('li', { class: 'more' }, el('button', { type: 'button', class: 'link', text: expanded[slot] ? 'Show fewer' : `Show all ${rows.length}`,
       on: { click: () => { expanded[slot] = !expanded[slot]; renderRank(slot, side, view); } } }))
   ]);
 }

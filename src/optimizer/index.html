@@ -36,13 +36,11 @@
       </section>
 
       <div id="measured">
-      <section class="picks" aria-label="What to buy next">
-        <article id="pickFirst" class="pick"></article>
-        <article id="pickSecond" class="pick"></article>
-      </section>
-
-      <div class="live-grid">
-        <div class="col col-a">
+        <div class="part">
+          <section class="picks" aria-label="What to buy next">
+            <article id="pickFirst" class="pick"></article>
+            <article id="pickSecond" class="pick"></article>
+          </section>
           <section id="planCard" class="card" aria-labelledby="planTitle">
             <header class="card-head"><div>
               <h2 id="planTitle">Next items</h2>
@@ -50,55 +48,55 @@
             </div></header>
             <div id="plan"></div>
           </section>
-          <section id="rankFirst" class="card" aria-labelledby="rankFirstTitle">
+          <div class="pair">
+            <section id="rankFirst" class="card" aria-labelledby="rankFirstTitle">
+              <header class="card-head"><div>
+                <h2 id="rankFirstTitle">Damage</h2>
+                <p id="rankFirstSub" class="sub"></p>
+              </div></header>
+              <ol id="rankFirstList" class="rank"></ol>
+            </section>
+            <section id="rankSecond" class="card" aria-labelledby="rankSecondTitle">
+              <header class="card-head"><div>
+                <h2 id="rankSecondTitle">Staying alive</h2>
+                <p id="rankSecondSub" class="sub"></p>
+              </div></header>
+              <ol id="rankSecondList" class="rank"></ol>
+            </section>
+          </div>
+        </div>
+        <div class="part">
+          <div class="pair">
+            <section id="enemyCard" class="card hidden" aria-labelledby="enemyTitle">
+              <header class="card-head"><div>
+                <h2 id="enemyTitle">Enemies</h2>
+                <p class="sub">What they have, and what they will probably buy next. One of the two guesses is right about four times in ten.</p>
+              </div></header>
+              <ul id="enemies" class="squad"></ul>
+            </section>
+            <section id="teamCard" class="card hidden" aria-labelledby="teamTitle">
+              <header class="card-head"><div>
+                <h2 id="teamTitle">Your team</h2>
+                <p class="sub">What would help each teammate most. Rougher than your own advice: who they fight is estimated.</p>
+              </div></header>
+              <ul id="team" class="squad team"></ul>
+            </section>
+          </div>
+          <section id="sandboxCard" class="card" aria-labelledby="sandboxTitle">
             <header class="card-head"><div>
-              <h2 id="rankFirstTitle">Damage</h2>
-              <p id="rankFirstSub" class="sub"></p>
+              <h2 id="sandboxTitle">What if</h2>
+              <p class="sub">Try any build against this game. Click an item to take it out, + to add one.</p>
             </div></header>
-            <ol id="rankFirstList" class="rank"></ol>
+            <div id="sandbox"></div>
+          </section>
+          <section id="trendCard" class="card hidden" aria-labelledby="trendTitle">
+            <header class="card-head"><div>
+              <h2 id="trendTitle">How the game moves</h2>
+              <p class="sub">Why the advice changes over time.</p>
+            </div></header>
+            <div id="trends" class="trends"></div>
           </section>
         </div>
-        <div class="col col-b">
-          <section id="enemyCard" class="card hidden" aria-labelledby="enemyTitle">
-            <header class="card-head"><div>
-              <h2 id="enemyTitle">Enemies</h2>
-              <p class="sub">What they have, and what they will probably buy next. One of the two guesses is right about four times in ten.</p>
-            </div></header>
-            <ul id="enemies" class="squad"></ul>
-          </section>
-          <section id="rankSecond" class="card" aria-labelledby="rankSecondTitle">
-            <header class="card-head"><div>
-              <h2 id="rankSecondTitle">Staying alive</h2>
-              <p id="rankSecondSub" class="sub"></p>
-            </div></header>
-            <ol id="rankSecondList" class="rank"></ol>
-          </section>
-        </div>
-      </div>
-
-      <section id="sandboxCard" class="card" aria-labelledby="sandboxTitle">
-        <header class="card-head"><div>
-          <h2 id="sandboxTitle">What if</h2>
-          <p class="sub">Try any build against this game. Click an item to take it out, + to add one.</p>
-        </div></header>
-        <div id="sandbox"></div>
-      </section>
-
-      <section id="teamCard" class="card hidden" aria-labelledby="teamTitle">
-        <header class="card-head"><div>
-          <h2 id="teamTitle">Your team</h2>
-          <p class="sub">What would help each teammate most. Rougher than your own advice: who they fight is estimated.</p>
-        </div></header>
-        <ul id="team" class="squad team"></ul>
-      </section>
-
-      <section id="trendCard" class="card hidden" aria-labelledby="trendTitle">
-        <header class="card-head"><div>
-          <h2 id="trendTitle">How the game moves</h2>
-          <p class="sub">Why the advice changes over time.</p>
-        </div></header>
-        <div id="trends" class="trends"></div>
-      </section>
       </div>
 
       <details class="about">

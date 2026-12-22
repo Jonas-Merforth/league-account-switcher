@@ -767,6 +767,15 @@ a { color: var(--blue); }
 }
 .chat-tab-badge { background: var(--gold); }
 
+/* Opens the Item Optimizer page. It uses the free end of the tab row, so it costs no height. */
+.tab-tool {
+  display: inline-flex; align-items: center; gap: 7px; align-self: center; margin-left: auto; padding: 6px 9px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.tab-tool svg { width: 18px; height: 18px; flex: none; }
+.tab-tool:hover { background: var(--panel-3); color: var(--text); }
+@media (max-width: 560px) { .tab-tool span { display: none; } }
+
 /* Overflow (…) menu for the low-frequency topbar actions. */
 .more-wrap { position: relative; }
 .menu {
