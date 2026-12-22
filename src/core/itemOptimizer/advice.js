@@ -250,7 +250,7 @@ export function planItems({ context, pool, engineItem, role, first = null, count
   }
   if (!steps.length) return null;
   const all = evaluateBuild({ add: steps.map((step) => engineItem(step.id)) }, context);
-  return { steps, cost: all.cost, offense: all.offense?.gain ?? null, defense: all.defense?.gain ?? null, support: all.support?.gain ?? null };
+  return { steps, build: all.owned.filter((id) => usesSlot(id, context.items)), cost: all.cost, offense: all.offense?.gain ?? null, defense: all.defense?.gain ?? null, support: all.support?.gain ?? null };
 }
 
 // What a swap gives up besides numbers.

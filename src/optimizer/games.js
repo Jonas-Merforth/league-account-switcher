@@ -2,6 +2,7 @@
 // and by what came after, and the build that would have fit the game best.
 import { trendCharts } from './chart.js';
 import { SIDES } from './live.js';
+import { createSandbox } from './sandbox.js';
 import { $, championIcon, clock, el, getJson, gold, itemIcon, number, percent, whole } from './ui.js';
 
 const SHOWN = 25;
@@ -77,6 +78,16 @@ function wholeCard(review) {
   ]);
 }
 
+function sandboxCard(review) {
+  if (!review.sandbox) return null;
+  const root = el('div');
+  createSandbox(root, { game: review.id }).update({ owned: review.sandbox, mode: review.mode, plan: review.whole?.best && [review.whole.boots, ...review.whole.best.steps.map((step) => step.id)].filter(Boolean) });
+  return el('section', { class: 'card' }, [
+    el('header', { class: 'card-head' }, el('div', {}, [el('h2', { text: 'What if' }), el('p', { class: 'sub', text: 'Try another build against everything that happened in this game.' })])),
+    root
+  ]);
+}
+
 function threatCard(review) {
   if (!review.whole) return null;
   const { incoming, targets } = review.whole;
@@ -110,7 +121,7 @@ function renderReview(review) {
         el('p', { class: 'sub', text: 'Judged by the fights before you decided for each one, then by the fights after it.' })])),
       el('ol', { class: 'purchases' }, review.purchases.map((entry) => purchaseRow(entry, review.whole?.role)))
     ]),
-    wholeCard(review), threatCard(review),
+    wholeCard(review), sandboxCard(review), threatCard(review),
     charts.length > 0 && el('section', { class: 'card' }, [
       el('header', { class: 'card-head' }, el('div', {}, [el('h2', { text: 'How the game moved' }), el('p', { class: 'sub', text: 'Your finished items are marked along the bottom.' })])),
       el('div', { class: 'trends' }, charts)

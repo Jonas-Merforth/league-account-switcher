@@ -5,13 +5,14 @@ import { DEFAULT_TIER, LANE_LABELS, laneFromPosition, selectCandidates, TIERS } 
 import { analyzeState, PickHold } from './analysis.js';
 import { restoreGame } from './gameLog.js';
 import { summarizeLiveGame } from './liveState.js';
-import { reviewGame, reviewSummary } from './review.js';
+import { reviewGame, reviewSummary, wholeContext } from './review.js';
+import { compareBuild, sandboxItems } from './sandbox.js';
 import { SquadBuilds } from './squadBuilds.js';
 
 export const OPTIMIZER_PORT = 47633;
 const LIVE_TTL_MS = 1500;
 const ANALYSIS_TTL_MS = 2000;
-const PAGE_SCRIPTS = ['optimizer.js', 'ui.js', 'live.js', 'builds.js', 'games.js', 'chart.js'];
+const PAGE_SCRIPTS = ['optimizer.js', 'ui.js', 'live.js', 'builds.js', 'games.js', 'chart.js', 'sandbox.js'];
 const MAX_REVIEWS = 12;
 const GAME_LIST_TTL_MS = 60_000;
 const PAGE_FILES = Object.freeze({
@@ -48,6 +49,8 @@ export class OptimizerServer {
     this.live = { at: 0, request: null, data: null };
     this.hold = new PickHold();
     this.squads = new SquadBuilds(builds);
+    // The last look at the running game, and at reviewed ones, for the sandbox.
+    this.contexts = new Map();
   }
 
   start() {
@@ -123,6 +126,7 @@ export class OptimizerServer {
       if (url.pathname === '/api/live') return json(200, await this.liveState());
       if (url.pathname === '/api/build') return json(200, await this.build(url.searchParams));
       if (url.pathname === '/api/analysis') return json(200, await this.analysis(url.searchParams));
+      if (url.pathname === '/api/whatif') return json(200, await this.whatIf(url.searchParams));
       if (url.pathname === '/api/games') return json(200, await this.savedGames());
       if (url.pathname === '/api/review') return json(200, await this.review(url.searchParams));
       throw new RequestError(404, 'Not found.');
@@ -142,7 +146,8 @@ export class OptimizerServer {
       championIcons: data.championIcons,
       lanes: Object.entries(LANE_LABELS).map(([id, label]) => ({ id, label })),
       tiers: Object.entries(TIERS).map(([id, tier]) => ({ id, label: tier.label })),
-      defaultTier: DEFAULT_TIER
+      defaultTier: DEFAULT_TIER,
+      items: sandboxItems(data)
     };
   }
 
@@ -177,7 +182,10 @@ export class OptimizerServer {
     const state = await this.liveState();
     const game = this.live.game;
     const me = state?.inGame ? state.me : null;
-    if (!me?.championId) return { inGame: false };
+    if (!me?.championId) {
+      this.contexts.delete('live');
+      return { inGame: false };
+    }
     const lane = params.get('lane') || me.lane || null;
     const tier = params.get('tier') || DEFAULT_TIER;
     let build = null;
@@ -196,7 +204,23 @@ export class OptimizerServer {
     const squad = (player) => this.squads.get(player, { mode: state.mode, tier });
     const result = analyzeState({ state, game, tracked, data, build, matchup, opponent, hold: this.hold, squad });
     if (!result) return { inGame: true, ready: false };
+    this.contexts.set('live', result.context);
     return { inGame: true, ready: true, gameTime: state.gameTime, champion: { id: me.championId, name: me.name }, trend: this.trend(), ...result.view };
+  }
+
+  // A made-up build against the running game, or against a saved one.
+  async whatIf(params) {
+    const data = await this.staticData.get();
+    const id = params.get('game') || 'live';
+    let context = this.contexts.get(id);
+    if (!context && id !== 'live') {
+      await this.review(params);
+      context = this.contexts.get(id);
+    }
+    if (!context) throw new RequestError(404, id === 'live' ? 'No game is running.' : 'This game was saved without the details a comparison needs.');
+    const items = (params.get('items') || '').split(',').filter(Boolean).map(Number);
+    if (items.length > 6 || items.some((item) => !data.items[item])) throw new RequestError(400, 'Unknown items.');
+    return compareBuild({ context, items, data });
   }
 
   trend() {
@@ -253,13 +277,15 @@ export class OptimizerServer {
     try { build = await this.builds.get({ championId: champion.id, alias: champion.alias, lane, mode, tier }); } catch { /* Items are then compared without the site. */ }
     const review = moment ? reviewGame({ log, data, build }) : reviewSummary({ summary, champion, data, build, mode });
     if (!review) throw new RequestError(404, 'There was too little fighting in this game to review it.');
+    const context = log?.end ? wholeContext({ end: log.end, data, build }) : null;
+    if (context) this.contexts.set(game.id, context);
     const team = moment?.game.players.find((player) => player.you)?.team;
     const mine = log?.result?.players.find((player) => player.championId === champion.id && (!team || player.team === team));
     return { id: game.id, startedAt: game.startedAt, champion: { id: champion.id, name: champion.name }, mode,
       modeLabel: state?.modeLabel ?? (mode === 'aram' ? 'ARAM' : 'Summoner\u2019s Rift'), lane,
       win: mine ? mine.win : null, duration: log?.result?.duration ?? log?.end?.time ?? summary?.gameTime ?? null,
       names: Object.fromEntries((review.trips || []).flatMap((trip) => trip.bought).map((item) => [item, data.items[item]?.name ?? `Item ${item}`])),
-      points: log?.points ?? [], rough: false, ...review };
+      points: log?.points ?? [], rough: false, sandbox: context ? context.me.owned.filter((item) => data.items[item] && !data.items[item].minor) : null, ...review };
   }
 
   async build(params) {

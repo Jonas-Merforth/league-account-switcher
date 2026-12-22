@@ -138,6 +138,12 @@ function boughtOn(visit) {
   });
 }
 
+// The end of a game with all of its fighting, to try other builds against.
+export function wholeContext({ end, data, build }) {
+  const result = analyze({ moment: end, data, build, basis: 'game' });
+  return result?.view.sample.dealt >= MIN_OUTGOING ? result.context : null;
+}
+
 // The build that fits the whole game best, from an empty inventory, next to
 // the one the player ended with.
 export function wholeGame({ end, data, build }) {

@@ -116,6 +116,7 @@ export function analyzeState({ state, game, tracked, data, build, matchup = null
       sample: { dealt: Math.round(context.outgoingTotal), taken: Math.round(context.incomingTotal), minDealt: MIN_OUTGOING, minTaken: MIN_INCOMING },
       effectNumbers: data.effectsLoaded ? 'game' : 'built-in',
       gold,
+      owned: owned.filter((id) => data.items[id] && !data.items[id].minor),
       slots: { used: usedSlots(owned, data.items), total: BUILD_SLOTS },
       items: rows,
       picks: { ...shown, mark: mark && { ...mark, deaths: mark.why === 'deaths' ? deaths : null } },

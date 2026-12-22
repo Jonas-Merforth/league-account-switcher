@@ -1,5 +1,6 @@
 // The Live game view: what to buy next and why.
 import { trendCharts } from './chart.js';
+import { createSandbox } from './sandbox.js';
 import { $, championIcon, el, gold, itemIcon, laneLabel, number, percent, redraw, shared, signed, whole } from './ui.js';
 
 export const SIDES = {
@@ -9,6 +10,7 @@ export const SIDES = {
 };
 const SHOWN = 6;
 const expanded = { first: false, second: false };
+let sandbox = null;
 
 // Tanks and healers read their own side first. It only changes with the class,
 // so the cards keep their place while the marked one moves.
@@ -234,6 +236,8 @@ export function renderLive() {
   }
   renderPlan(view);
   renderEnemies(view);
+  sandbox ??= createSandbox($('sandbox'));
+  sandbox.update({ owned: view.owned, mode: shared.live.mode, plan: view.plan?.build });
   renderTrends(view);
   renderRank('first', first, view);
   renderRank('second', second, view);
