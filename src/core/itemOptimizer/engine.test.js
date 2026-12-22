@@ -42,7 +42,8 @@ test('effect numbers and item groups are read from the game item file', () => {
 
 test('tracked hits are split per enemy into attacks, abilities and the rest', () => {
   const champions = new Map([[20, 'Garen'], [30, 'Lux']]);
-  const groupOf = (key) => ({ aa: 'attack', q: 'ability' })[key] || 'item';
+  const labelOf = ({ ability }) => ({ group: ({ aa: 'attack', q: 'ability' })[ability] || 'item', slot: ability === 'q' ? 'R' : undefined,
+    id: ability === 'burn' ? 6653 : undefined });
   const hit = (time, targetId, ability, amount, damageType = 'physical') =>
     ({ sourceId: '10', targetId, time, amount, damageType, ability });
   const events = [
@@ -55,7 +56,7 @@ test('tracked hits are split per enemy into attacks, abilities and the rest', ()
     { sourceId: 20, targetId: '77', time: 706, amount: 999, damageType: 'magic', incoming: true }, // hit an ally
     { sourceId: '11', targetId: 20, time: 707, amount: 999, damageType: 'magic', ability: 'q' } // an ally's hit
   ];
-  const { game, recent, window } = summarizeCombat(events, { ownerId: 10, champions, groupOf, now: 710, window: 600 });
+  const { game, recent, window } = summarizeCombat(events, { ownerId: 10, champions, labelOf, now: 710, window: 600, deaths: [706] });
   assert.equal(window, 600);
   const garen = game.outgoing.find((party) => party.name === 'Garen');
   assert.deepEqual(garen.attack, { physical: 100, magic: 0, true: 0 });
@@ -66,9 +67,16 @@ test('tracked hits are split per enemy into attacks, abilities and the rest', ()
   // 11 to 15 (two overlapping hits), 30 to 33, 701 to 704.
   assert.equal(garen.burnSeconds, 10);
   assert.equal('burnUntil' in garen, false);
+  // 11 and 12 are one ultimate, 30 and 701 one each.
+  assert.equal(garen.ultimates, 3);
+  assert.deepEqual(game.items, { 6653: 40 });
+  // 10 to 15, 30 to 34, 700 to 704, 705 to 709.
+  assert.equal(game.fightSeconds, 5 + 4 + 4 + 4);
+  // A 10-second effect goes off at 10, 30 and 700, the last one on Lux.
+  assert.equal(garen.procs[10], 2);
   assert.deepEqual(game.outgoing.map((party) => party.name), ['Garen', 'Lux']);
-  assert.deepEqual(game.incoming, [{ name: 'Garen', attack: { physical: 300, magic: 0, true: 0 },
-    other: { physical: 0, magic: 120, true: 0 }, attackHits: 1 }]);
+  assert.deepEqual(game.incoming.map(({ raw, ...party }) => party), [{ name: 'Garen', attack: { physical: 300, magic: 0, true: 0 },
+    other: { physical: 0, magic: 120, true: 0 }, attackHits: 1, otherHits: 1 }]);
   // Only the last ten minutes.
   assert.deepEqual(recent.outgoing.map((party) => [party.name, party.attack.physical + party.ability.magic]), [['Lux', 80], ['Garen', 30]]);
 });

@@ -4,16 +4,12 @@ import path from 'node:path';
 import { DEFAULT_TIER, LANE_LABELS, selectCandidates, TIERS } from './buildSources.js';
 import { evaluateItems, MIN_INCOMING, MIN_OUTGOING } from './engine.js';
 import { buildContext, engineItem } from './gameContext.js';
-import { COUNTER_ITEMS } from './itemEffects.js';
 import { summarizeLiveGame } from './liveState.js';
+import { itemPool } from './roles.js';
 
 export const OPTIMIZER_PORT = 47633;
 const LIVE_TTL_MS = 1500;
 const ANALYSIS_TTL_MS = 2000;
-// Counter items only join when they fit the champion's build: no Ability
-// Power items for Attack Damage champions, and the other way round.
-const LEAN_AP_ONLY = 0.7;
-const LEAN_AD_ONLY = 0.3;
 const MATCHUP_MIN_GAMES = 30;
 const PAGE_FILES = Object.freeze({
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -185,18 +181,7 @@ export class OptimizerServer {
     const context = buildContext({ game, tracked, staticData: data, candidates: site });
     if (!context) return { inGame: true, ready: false };
 
-    const rows = new Map(site.map((row) => [row.id, { site: row, counter: COUNTER_ITEMS[row.id] || null }]));
-    const available = state.mode === 'aram' ? 'aram' : 'rift';
-    for (const [key, label] of Object.entries(COUNTER_ITEMS)) {
-      const id = Number(key);
-      const item = data.items[id];
-      if (rows.has(id) || !item?.finished || !item[available]) continue;
-      const stats = item.stats || {};
-      const magic = stats.ap > 0 || stats.magicPen > 0 || stats.magicPenPct > 0;
-      const physical = stats.ad > 0 || stats.lethality > 0 || stats.crit > 0 || stats.armorPenPct > 0;
-      if ((magic && !physical && context.apLean < LEAN_AD_ONLY) || (physical && !magic && context.apLean > LEAN_AP_ONLY)) continue;
-      rows.set(id, { site: null, counter: label });
-    }
+    const rows = itemPool({ build, staticData: data, mode: state.mode, role: context.role, front: context.me.front, apLean: context.apLean });
 
     const opponent = state.mode === 'ranked' && me.lane
       ? state.enemies.find((enemy) => enemy.lane === me.lane && enemy.championId) : null;

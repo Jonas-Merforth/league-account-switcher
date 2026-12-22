@@ -98,6 +98,8 @@ export class DamageLive {
     this.ownerConflict = false;
     this.clockLoss = false;
     this.lastGameTime = null;
+    // Game times the player died at, for the item optimizer.
+    this.ownDeaths = [];
     this.maxReadPasses = 8;
     this.unverifiedHotfix = false;
     this.protocolError = null;
@@ -484,6 +486,7 @@ export class DamageLive {
       if ((active?.riotId && player.riotId === active.riotId) ||
           (active?.summonerName && player.summonerName === active.summonerName)) {
         if (this.playerDead && player.isDead === false) this.respawnedAt = requestedAt;
+        if (this.playerDead === false && player.isDead === true) this.ownDeaths.push(game.gameTime);
         if (typeof player.isDead === 'boolean') this.playerDead = player.isDead;
       }
     }
@@ -582,13 +585,16 @@ export class DamageLive {
         if (incoming) this.noteDefense(event, time);
         else if (this.teamLive.opposed(event.candidateTargetNetId, this.owner)) this.defense.fighting(time);
         const ability = incoming ? null : sourceKey(event);
+        // What the hit was, and what Armor, Magic Resist and shields took off it.
+        const group = incoming ? null : this.penetrationGroup(event, ability);
         const added = this.tracker.add({ id: event.id, time: Math.max(this.tracker.lastTime, time), amount: event.candidateAmount,
           packetTime: event.time, incoming, sourceId: String(event.candidateSourceNetId), schools: event.schools,
           targetKind: 'unclassified', targetId: event.candidateTargetNetId,
-          ability, ...(incoming && this.isBasicAttack(event) && { attack: true }) });
+          ability, ...(group && { group }), ...(event.extraAmount > 0 && { mitigated: event.extraAmount }),
+          ...(incoming && this.isBasicAttack(event) && { attack: true }) });
         if (added && !incoming) {
           this.penetration.recordHit({ targetId: event.candidateTargetNetId, schools: event.schools, extraAmount: event.extraAmount,
-            group: this.penetrationGroup(event, ability), item: this.penetrationItem(ability),
+            group, item: this.penetrationItem(ability),
             context: event.target && { ...event.target, time } });
         }
       } catch { this.clockLoss = true; }
@@ -828,14 +834,17 @@ export class DamageLive {
       if (myTeam && team && team === myTeam) continue;
       champions.set(id, this.rosterNames.get(model) || model);
     }
-    const groups = new Map();
-    const groupOf = (key) => {
-      if (!key) return 'other';
-      let group = groups.get(key);
-      if (!group) groups.set(key, group = this.sourceNames.label(key).group);
-      return group;
+    const labels = new Map();
+    const labelOf = ({ ability, group }) => {
+      const key = `${group}|${ability}`;
+      let label = labels.get(key);
+      if (!label) {
+        const named = ability ? this.sourceNames.label(ability) : { group: 'other' };
+        labels.set(key, label = { group: group ?? named.group, slot: named.slot, id: named.id });
+      }
+      return label;
     };
-    return summarizeCombat(this.tracker.events, { ownerId: this.owner, champions, groupOf,
+    return summarizeCombat(this.tracker.events, { ownerId: this.owner, champions, labelOf, deaths: this.ownDeaths,
       now: Math.max(this.lastGameTime, this.tracker.lastTime) });
   }
   // Every champion's healing, shield absorption, and health lost since the recording began.

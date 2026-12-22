@@ -3,34 +3,33 @@
 // resistances and Health (the tracker, else an estimate from their items),
 // and who dealt what to whom (the tracker's combat profile).
 
+import { championModelName } from '../damageSources.js';
 import { estimatedBaseHealth, normalizeLivePercentPen } from '../penetrationTracker.js';
 import { MIN_INCOMING, MIN_OUTGOING } from './engine.js';
 import { itemEffects } from './itemEffects.js';
+import { abilityPowerLean, classify } from './roles.js';
+
+export { abilityPowerLean };
 
 const MELEE_MAX_RANGE = 300;
 const DEFAULT_CRIT_DAMAGE = 1.75;
-// Gold value of a point of each stat, to tell AP builds from AD builds.
-const AP_GOLD = 20;
-const AD_GOLD = 35;
-const CRIT_GOLD = 4000;
-const ATTACK_SPEED_GOLD = 2500;
-const LETHALITY_GOLD = 30;
 const PRESENCE_FULL_SHARE = 0.4;
 const WOUND_SECONDS = 3;
 // Rough share of a game spent fighting champions.
 const FIGHT_TIME_SHARE = 0.3;
+const SCHOOLS = ['physical', 'magic', 'true'];
 
 const number = (value, fallback = 0) => (Number.isFinite(value) ? value : fallback);
-const sum = (split) => split.physical + split.magic + split.true;
+const sum = (split) => SCHOOLS.reduce((total, school) => total + number(split?.[school]), 0);
 const partyTotal = (party, parts) => parts.reduce((total, part) => total + sum(party[part]), 0);
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-function itemIds(player) {
+export function itemIds(player) {
   return (Array.isArray(player?.items) ? player.items : [])
-    .map((item) => item?.itemID).filter((id) => Number.isInteger(id) && id > 0);
+    .map((item) => (Number.isInteger(item) ? item : item?.itemID ?? item?.id)).filter((id) => Number.isInteger(id) && id > 0);
 }
 
-function statTotals(ids, items) {
+export function statTotals(ids, items) {
   const totals = {};
   for (const id of ids) {
     for (const [key, value] of Object.entries(items[id]?.stats || {})) totals[key] = (totals[key] || 0) + value;
@@ -38,28 +37,21 @@ function statTotals(ids, items) {
   return totals;
 }
 
-// 0 for a pure Attack Damage build, 1 for a pure Ability Power build.
-export function abilityPowerLean(rows, items) {
-  let ap = 0;
-  let ad = 0;
-  for (const row of rows || []) {
-    const stats = items[row.id]?.stats;
-    if (!stats) continue;
-    const weight = number(row.pickRate, 1);
-    ap += weight * number(stats.ap) * AP_GOLD;
-    ad += weight * (number(stats.ad) * AD_GOLD + number(stats.crit) * CRIT_GOLD +
-      number(stats.attackSpeed) * ATTACK_SPEED_GOLD + number(stats.lethality) * LETHALITY_GOLD);
-  }
-  return ap + ad > 0 ? ap / (ap + ad) : null;
-}
-
+const engineItems = new WeakMap();
 // One item as the engine reads it.
 export function engineItem(id, staticData) {
   const item = staticData.items[id];
   if (!item) return null;
-  const { effects, groups, complete } = itemEffects(id,
-    { values: staticData.effectValues, groups: staticData.itemGroups, described: item.described });
-  return { id, name: item.name, cost: item.cost, stats: item.stats || {}, effects, groups, complete };
+  // The exact effect numbers can arrive later, which starts a new cache.
+  const key = staticData.effectValues || staticData;
+  if (!engineItems.has(key)) engineItems.set(key, new Map());
+  const cache = engineItems.get(key);
+  if (!cache.has(id)) {
+    const { effects, groups, complete } = itemEffects(id,
+      { values: staticData.effectValues, groups: staticData.itemGroups, described: item.described });
+    cache.set(id, { id, name: item.name, cost: item.cost, sell: item.sell, stats: item.stats || {}, effects, groups, complete, finished: !!item.finished });
+  }
+  return cache.get(id);
 }
 
 function ownPen(stats) {
@@ -72,7 +64,7 @@ function ownPen(stats) {
 }
 
 // What an enemy's items say about how hard they hit through resistances.
-function enemyOffense(ids, items) {
+export function enemyOffense(ids, items) {
   const totals = statTotals(ids, items);
   const most = (key) => Math.max(0, ...ids.map((id) => number(items[id]?.stats?.[key])));
   return {
@@ -84,31 +76,59 @@ function enemyOffense(ids, items) {
   };
 }
 
-// Effects of owned items that a second copy would not add to, the one-per-
-// player groups each owned item is in, and the Ability Power multiplier.
-function ownedEffects(ids, staticData) {
+// The owned items as the engine reads them, the effects a second copy would
+// not add to, the one-per-player groups, and the Ability Power multiplier.
+export function ownedEffects(ids, staticData) {
+  const items = new Map();
   const uniques = new Set();
   const groups = new Map();
   let apAmp = 0;
   for (const id of ids) {
     const item = engineItem(id, staticData);
     if (!item) continue;
+    items.set(id, item);
     if (item.groups.length) groups.set(id, item.groups);
     for (const effect of item.effects) {
       if (effect.unique) uniques.add(effect.unique);
       if (effect.kind === 'apAmp') apAmp += effect.percent;
     }
   }
-  return { uniques, groups, apAmp };
+  return { items, uniques, groups, apAmp };
+}
+
+export function findLocalPlayer(game) {
+  const active = game?.activePlayer;
+  const players = Array.isArray(game?.allPlayers) ? game.allPlayers : [];
+  return players.find((player) => (active?.riotId && player.riotId === active.riotId) ||
+    (active?.summonerName && player.summonerName === active.summonerName)) || null;
+}
+
+const rolesOf = (player, staticData) => {
+  const model = String(championModelName(player) || '').toLowerCase();
+  return (staticData.champions || []).find((champion) => champion.alias?.toLowerCase() === model ||
+    champion.name === player?.championName)?.roles || [];
+};
+
+// An enemy's resistances and Health: what the tracker saw, else base stats by
+// level plus their items.
+export function enemyBody({ known, ids = [], level, items }) {
+  const fromItems = statTotals(ids, items);
+  const bonusHealth = number(known?.bonusHealth, number(fromItems.hp));
+  return {
+    armor: number(known?.armor, 30 + 4.2 * level + number(fromItems.armor)),
+    mr: number(known?.mr, 30 + 1.3 * level + number(fromItems.mr)),
+    maxHealth: number(known?.maxHealth, (estimatedBaseHealth(level) || 600) + bonusHealth),
+    bonusHealth, estimated: !known
+  };
 }
 
 // `game` is League's Live Client Data; `tracked` is the recorder's optimizer
 // snapshot (null when tracking is off). Returns null without a local player.
-export function buildContext({ game, tracked, staticData, candidates }) {
+// `basis` 'game' looks at the whole game instead of the recent fights.
+export function buildContext({ game, tracked, staticData, candidates, basis = null }) {
   const active = game?.activePlayer;
   const players = Array.isArray(game?.allPlayers) ? game.allPlayers : [];
-  const me = players.find((player) => (active?.riotId && player.riotId === active.riotId) ||
-    (active?.summonerName && player.summonerName === active.summonerName));
+  const me = findLocalPlayer(game);
   const stats = active?.championStats;
   if (!me || !stats) return null;
   const { items } = staticData;
@@ -118,9 +138,8 @@ export function buildContext({ game, tracked, staticData, candidates }) {
   const ad = Math.max(1, number(stats.attackDamage, 60));
   const ap = Math.max(0, number(stats.abilityPower));
   const critDamage = number(stats.critDamage);
-  const { uniques, groups, apAmp } = ownedEffects(owned, staticData);
-  const lean = abilityPowerLean(candidates, items) ??
-    (ap * AP_GOLD + number(fromItems.ad) * AD_GOLD > 0 ? ap * AP_GOLD / (ap * AP_GOLD + number(fromItems.ad) * AD_GOLD) : 0.5);
+  const { items: ownedItems, uniques, groups, apAmp } = ownedEffects(owned, staticData);
+  const lean = abilityPowerLean(candidates, items, owned) ?? 0.5;
 
   const enemies = players.filter((player) => player.team !== me.team);
   const byName = (list) => new Map((list || []).map((entry) => [entry.name, entry]));
@@ -134,25 +153,13 @@ export function buildContext({ game, tracked, staticData, candidates }) {
   const pick = (side, parts, minimum) => {
     const recent = profile?.recent?.[side] || [];
     const total = recent.reduce((amount, party) => amount + partyTotal(party, parts), 0);
-    return total >= minimum * 2 ? { basis: 'recent', parties: recent } : { basis: 'game', parties: profile?.game?.[side] || [] };
+    return basis !== 'game' && total >= minimum * 2 ? { basis: 'recent', parties: recent } : { basis: 'game', parties: profile?.game?.[side] || [] };
   };
   const dealt = pick('outgoing', ['attack', 'ability', 'other'], MIN_OUTGOING);
   const taken = pick('incoming', ['attack', 'other'], MIN_INCOMING);
 
-  const outgoing = dealt.parties.map((party) => {
-    const known = resists.get(party.name);
-    const ids = enemyItems.get(party.name) || [];
-    const fromEnemyItems = statTotals(ids, items);
-    const enemyLevelNow = enemyLevel.get(party.name) || level;
-    // Without the tracker's live numbers, base stats by level plus items.
-    const bonusHealth = number(known?.bonusHealth, number(fromEnemyItems.hp));
-    return { ...party,
-      armor: number(known?.armor, 30 + 4.2 * enemyLevelNow + number(fromEnemyItems.armor)),
-      mr: number(known?.mr, 30 + 1.3 * enemyLevelNow + number(fromEnemyItems.mr)),
-      maxHealth: number(known?.maxHealth, (estimatedBaseHealth(enemyLevelNow) || 600) + bonusHealth),
-      bonusHealth,
-      estimated: !known };
-  });
+  const outgoing = dealt.parties.map((party) => ({ ...party,
+    ...enemyBody({ known: resists.get(party.name), ids: enemyItems.get(party.name) || [], level: enemyLevel.get(party.name) || level, items }) }));
   const incoming = taken.parties.map((party) => ({ ...party, ...enemyOffense(enemyItems.get(party.name) || [], items) }));
 
   // Healing and shields are whole-game numbers, so they are weighed against
@@ -160,7 +167,8 @@ export function buildContext({ game, tracked, staticData, candidates }) {
   const gameDealt = new Map((profile?.game?.outgoing || []).map((party) =>
     [party.name, partyTotal(party, ['attack', 'ability', 'other'])]));
   const gameHits = new Map((profile?.game?.incoming || []).map((party) => [party.name, party.attackHits]));
-  const fightSeconds = number(tracked?.gameTime) * FIGHT_TIME_SHARE;
+  const guessedFights = number(tracked?.gameTime) * FIGHT_TIME_SHARE;
+  const gameFights = number(profile?.game?.fightSeconds, guessedFights) || guessedFights;
   const sustain = [...healing.values()].map((enemy) => {
     const takenByEnemy = number(enemy.combatTaken, number(enemy.taken));
     return {
@@ -172,20 +180,28 @@ export function buildContext({ game, tracked, staticData, candidates }) {
       // deals about 40% of what that enemy takes; an even share is 20%.
       presence: takenByEnemy > 0 ? clamp(number(gameDealt.get(enemy.name)) / (PRESENCE_FULL_SHARE * takenByEnemy), 0, 1) : 0,
       // Thornmail wounds an enemy for 3 seconds per basic attack on the player.
-      attackPresence: fightSeconds > 0 ? clamp(number(gameHits.get(enemy.name)) * WOUND_SECONDS / fightSeconds, 0, 1) : 0
+      attackPresence: gameFights > 0 ? clamp(number(gameHits.get(enemy.name)) * WOUND_SECONDS / gameFights, 0, 1) : 0
     };
   });
   const mine = (tracked?.healing?.players || []).find((player) => player.you);
   const gameIncoming = (profile?.game?.incoming || []).reduce((amount, party) => amount + partyTotal(party, ['attack', 'other']), 0);
   const incomingTotal = incoming.reduce((amount, party) => amount + partyTotal(party, ['attack', 'other']), 0);
+  const outgoingTotal = outgoing.reduce((amount, party) => amount + partyTotal(party, ['attack', 'ability', 'other']), 0);
+  const gameOutgoing = [...gameDealt.values()].reduce((amount, value) => amount + value, 0);
+  const givenToAllies = number(mine?.allies) + number(mine?.shieldAllies);
+  const minutes = Math.max(1, number(tracked?.gameTime, 60) / 60);
+  const kind = tracked?.role?.role ? tracked.role : classify({ roles: rolesOf(me, staticData), inventory: owned, items,
+    support: givenToAllies / minutes, damage: gameOutgoing / minutes });
 
   return {
     items,
     tracked: !!profile,
     apLean: lean,
+    role: kind?.role ?? null,
     basis: { offense: dealt.basis, defense: taken.basis, window: profile?.window ?? null },
     me: {
-      level, owned, uniques, groups, apAmp,
+      level, owned, items: ownedItems, uniques, groups, apAmp,
+      front: !!kind?.front,
       ranged: number(stats.attackRange, 550) > MELEE_MAX_RANGE,
       ad, ap,
       bonusAd: clamp(number(fromItems.ad), 0, ad),
@@ -197,12 +213,15 @@ export function buildContext({ game, tracked, staticData, candidates }) {
       mr: Math.max(0, number(stats.magicResist)),
       hp: Math.max(1, number(stats.maxHealth, 1)),
       bonusArmor: number(fromItems.armor), bonusMr: number(fromItems.mr), bonusHp: number(fromItems.hp),
+      healShieldPower: number(fromItems.healShieldPower),
       pen: ownPen(stats)
     },
-    outgoing, incoming, sustain,
-    outgoingTotal: outgoing.reduce((amount, party) => amount + partyTotal(party, ['attack', 'ability', 'other']), 0),
-    incomingTotal,
-    gameOutgoing: [...gameDealt.values()].reduce((amount, value) => amount + value, 0),
+    outgoing, incoming, sustain, outgoingTotal, incomingTotal, gameOutgoing,
+    fightSeconds: number((dealt.basis === 'recent' ? profile?.recent : profile?.game)?.fightSeconds, 0) || gameFights,
+    // Lifesteal only works on basic attacks.
+    attackShare: outgoingTotal > 0 ? outgoing.reduce((amount, party) => amount + sum(party.attack), 0) / outgoingTotal : 0,
+    support: givenToAllies > 0 ? { amount: givenToAllies, fightSeconds: gameFights } : null,
+    deaths: profile?.deaths || [],
     // The player's own combat healing, scaled to the damage window in use.
     healingReceived: gameIncoming > 0 ? number(mine?.combatReceived) * incomingTotal / gameIncoming : 0
   };

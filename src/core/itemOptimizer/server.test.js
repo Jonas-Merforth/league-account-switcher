@@ -181,9 +181,9 @@ test('ARAM games ask for ARAM builds', () => {
 test('Riot item and champion files become the tables the page needs', () => {
   assert.deepEqual(championList({ data: {
     MonkeyKing: { id: 'MonkeyKing', key: '62', name: 'Wukong' },
-    Ahri: { id: 'Ahri', key: '103', name: 'Ahri' },
+    Ahri: { id: 'Ahri', key: '103', name: 'Ahri', tags: ['Mage', 'Assassin'] },
     Broken: { id: 'Broken', key: 'x', name: 'Broken' }
-  } }), [{ id: 103, alias: 'Ahri', name: 'Ahri' }, { id: 62, alias: 'MonkeyKing', name: 'Wukong' }]);
+  } }), [{ id: 103, alias: 'Ahri', name: 'Ahri', roles: ['mage', 'assassin'] }, { id: 62, alias: 'MonkeyKing', name: 'Wukong', roles: [] }]);
   const items = itemTable({ data: {
     3157: { name: "Zhonya's Hourglass", gold: { total: 3250, purchasable: true }, tags: ['Armor'], maps: { 11: true, 12: true } },
     1058: { name: 'Needlessly Large Rod', gold: { total: 1200, purchasable: true }, tags: [], into: ['3157'] },
@@ -191,13 +191,13 @@ test('Riot item and champion files become the tables the page needs', () => {
     2003: { name: 'Health Potion', gold: { total: 50, purchasable: true }, tags: ['Consumable'] },
     3901: { name: '<rarityLegendary>Odd</rarityLegendary>', gold: { total: 3000, purchasable: false }, tags: [], maps: { 11: false, 12: true } }
   } });
-  assert.deepEqual(items[3157], { name: "Zhonya's Hourglass", cost: 3250, boots: false, finished: true, rift: true, aram: true,
+  assert.deepEqual(items[3157], { name: "Zhonya's Hourglass", cost: 3250, sell: 0, boots: false, finished: true, minor: false, rift: true, aram: true,
     stats: {}, described: false, from: [] });
   assert.equal(items[1058].finished, false);
   assert.equal(items[3020].finished, false);
   assert.equal(items[3020].boots, true);
   assert.equal(items[2003].finished, false);
-  assert.deepEqual(items[3901], { name: 'Odd', cost: 3000, boots: false, finished: false, rift: false, aram: true,
+  assert.deepEqual(items[3901], { name: 'Odd', cost: 3000, sell: 0, boots: false, finished: false, minor: false, rift: false, aram: true,
     stats: {}, described: false, from: [] });
 });
 
@@ -264,10 +264,12 @@ test('the analysis values site items and counter items against the tracked game'
   // Counter items the site did not list join without site numbers...
   assert.equal(byId.get(3157).site, null);
   assert.equal(byId.get(3157).matchup, null);
-  assert.ok(byId.get(3143).defense.gain > 0.3);
+  assert.ok(byId.get(3157).defense.gain > 0.1);
   // ...except Attack Damage ones on an Ability Power champion, and ones this map does not sell.
   assert.equal(byId.has(3036), false);
   assert.equal(byId.has(3026), false);
+  // A pure tank item is no answer for a mage either.
+  assert.equal(byId.has(3143), false);
 });
 
 test('without tracking the analysis lists the items but gives no numbers', async (t) => {
