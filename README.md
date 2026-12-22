@@ -129,6 +129,29 @@ tab and the friend score previews can be turned off with **Live client features*
 <img src="docs/screenshots/live-stats-compact.png" alt="Compact view of Live Stats in a tall window" width="320" align="top" />
 <img src="docs/screenshots/damage-team.png" alt="Detailed view with the Team damage card" width="320" align="top" />
 
+### Item Optimizer
+
+A page in your browser that tells you what to buy, made for a second screen. Open it with the shield
+button next to the tabs or from the **...** menu. It needs tracking to be on in Live Stats.
+
+- **What to buy next**: the best damage item and the best item to stay alive, with the one that fits
+  your class and the game marked, the reason, and what your gold buys towards it right now.
+- The best order for your next three items, and a swap once your build is full.
+- Every item ranked by what it would add against these enemies: your real hits against their current
+  Armor, Magic Resist and Health, and their hits against yours.
+- **Enemies** with their items and what they will probably buy next, and one suggestion per teammate.
+- **What if**: put any six items together and see what they change.
+- **Past games**: every item you bought, judged by what was known then and by what came after, and
+  the build that would have fit best.
+- **Champion builds**: win rates, pick rates and build order for any champion.
+
+The page lights up when the item to buy changes, with an optional sound. It only opens on this PC.
+Compare items with its numbers, but don't take them as a promise: they say how much more your hits
+would have dealt, and real fights end sooner when you hit harder.
+
+<img src="docs/screenshots/item-optimizer-live.png" alt="Live game view of the Item Optimizer" width="420" align="top" />
+<img src="docs/screenshots/item-optimizer-games.png" alt="Past games view of the Item Optimizer" width="420" align="top" />
+
 ### Shared settings
 
 League saves keybinds, camera and video/audio settings per account. Turn on **Sync settings across
@@ -158,7 +181,9 @@ the next League restart. **Deep-clean visible dots** clears those right away whi
 
 Passwords, saved sessions and chat history are encrypted with Windows' built-in protection (DPAPI).
 Only your Windows user on this PC can read them, and nothing is uploaded. The app only talks to Riot's
-services and to the Riot Client and League client running on your PC.
+services and to the Riot Client and League client running on your PC. The Item Optimizer also reads
+build statistics from Lolalytics and U.GG and item data from CommunityDragon. It only asks for a
+champion, role, rank bracket and patch, never with anything about you.
 
 Accounts are stored in `%AppData%\LeagueClientAutomation`. The League Client Automation app uses
 the same folder, so accounts added in one show up in the other. Don't switch in both apps at the same time.
@@ -237,6 +262,7 @@ src/
   main/       Electron main process: window, tray, IPC, updater
   preload/    bridge between main process and window
   renderer/   the app window (HTML, CSS, JS)
+  optimizer/  the Item Optimizer page (HTML, CSS, JS)
   help/       the built-in help guide
   assets/     generated icons
 build/        icon generator and packaging hooks
