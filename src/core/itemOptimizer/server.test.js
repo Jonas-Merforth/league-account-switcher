@@ -156,10 +156,10 @@ test('the live game names your champion, role and items', async (t) => {
   assert.equal(json.inGame, true);
   assert.equal(json.gameTime, 754);
   assert.equal(json.mode, 'ranked');
-  assert.deepEqual(json.me, { championId: 62, alias: 'MonkeyKing', name: 'Wukong', lane: 'jungle', level: 9, dead: false,
+  assert.deepEqual(json.me, { championId: 62, alias: 'MonkeyKing', name: 'Wukong', tracked: 'Wukong', lane: 'jungle', level: 9, dead: false,
     items: [{ id: 3118, name: 'Malignance', count: 1 }], gold: 812 });
   assert.deepEqual(json.allies.map((player) => player.championId), [103]);
-  assert.deepEqual(json.enemies, [{ championId: null, alias: null, name: 'Someone New', lane: 'top', level: 11, dead: true, items: [] }]);
+  assert.deepEqual(json.enemies, [{ championId: null, alias: null, name: 'Someone New', tracked: 'Someone New', lane: 'top', level: 11, dead: true, items: [] }]);
   // Several open tabs share one read of the game.
   await request(`${url}api/live`);
   assert.equal(reads, 1);

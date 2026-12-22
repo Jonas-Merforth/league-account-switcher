@@ -1,6 +1,6 @@
 // The Live game view: what to buy next and why.
 import { trendCharts } from './chart.js';
-import { $, el, gold, itemIcon, laneLabel, number, percent, redraw, shared, signed, whole } from './ui.js';
+import { $, championIcon, el, gold, itemIcon, laneLabel, number, percent, redraw, shared, signed, whole } from './ui.js';
 
 export const SIDES = {
   offense: { title: 'Damage', noun: 'damage', best: 'Best damage item', sub: 'How much more damage your hits would have dealt.' },
@@ -84,6 +84,8 @@ export function pickCard(pick, side, view) {
     ...pick.reasons.map((text) => el('p', { class: 'pick-why', text })),
     shoppingLine(pick),
     el('p', { class: 'pick-site', text: `${siteLine(pick.site, pick.counter)}${pick.partial ? ' \u00b7 \u2248 one effect is not fully counted' : ''}` }),
+    ...view.hints.filter((hint) => hint.side === side).slice(0, 1).map((hint) => el('p', { class: 'pick-hint' }, [el('span', { class: 'chip soon', text: 'Better soon' }),
+      document.createTextNode(` ${hint.name}${hint.takesOver ? ' may take over' : ''}: ${hint.because}.`)])),
     ...view.notes.filter((note) => note.side === side).map((note) => el('p', { class: 'pick-note', text: note.text }))
   ];
 }
@@ -96,7 +98,7 @@ const chips = (row) => [
 
 const PARTS = { stats: 'Stats', pen: 'Penetration', effects: 'Effects' };
 
-function rankRow(row, side, { top, picked }) {
+function rankRow(row, side, { top, picked, hint }) {
   const value = row[side];
   const parts = Object.entries(value.parts).filter(([, amount]) => Math.abs(amount) >= 0.005).map(([key, amount]) => `${PARTS[key]} ${signed(amount)}`);
   const detail = el('div', { class: 'rank-detail hidden' }, [
@@ -112,7 +114,7 @@ function rankRow(row, side, { top, picked }) {
   } } }, [
     itemIcon(row.id, 32),
     el('span', { class: 'rank-name' }, [
-      el('span', { class: 'rank-title' }, [el('b', { text: row.name }), ...chips(row)]),
+      el('span', { class: 'rank-title' }, [el('b', { text: row.name }), ...chips(row), hint && el('span', { class: 'chip soon', text: 'Better soon', title: hint.because })]),
       el('small', { text: `${whole(value.gain)} for ${gold(row.remainingCost)}${row.site ? ` \u00b7 ${percent(row.site.winRate)} win \u00b7 ${percent(row.site.pickRate)} pick` : ''}` })
     ]),
     el('span', { class: 'rank-value' }, [
@@ -133,8 +135,9 @@ function renderRank(slot, side, view) {
   $(`${base}Sub`).textContent = rows.length ? `${SIDES[side].sub} Sorted by gain per 1,000 gold.` : '';
   const shown = expanded[slot] ? rows : rows.slice(0, SHOWN);
   const picked = view.picks[side]?.id;
-  redraw($(`${base}List`), { shown, picked, more: rows.length, open: expanded[slot], blocked }, () => [
-    ...shown.map((row) => rankRow(row, side, { top: rows[0][side].perGold, picked: row.id === picked })),
+  const hints = new Map(view.hints.filter((hint) => hint.side === side).map((hint) => [hint.id, hint]));
+  redraw($(`${base}List`), { shown, picked, more: rows.length, open: expanded[slot], blocked, hints: [...hints.keys()] }, () => [
+    ...shown.map((row) => rankRow(row, side, { top: rows[0][side].perGold, picked: row.id === picked, hint: hints.get(row.id) })),
     ...(expanded[slot] ? blocked.map((row) => el('li', { class: 'blocked' }, el('div', { class: 'rank-row' }, [itemIcon(row.id, 32),
       el('span', { class: 'rank-name' }, [el('span', { class: 'rank-title' }, el('b', { text: row.name })), el('small', { text: `Not possible together with ${row.blockedBy}` })])]))) : []),
     rows.length > SHOWN && el('li', { class: 'more' }, el('button', { type: 'button', class: 'link', text: expanded[slot] ? 'Show fewer' : `Show all ${rows.length}`,
@@ -165,6 +168,23 @@ function renderPlan(view) {
       el('p', { text: `${gains(swap)} for ${gold(swap.net)} after selling.${swap.special ? ` You give up: ${swap.special}.` : ''}` })
     ])
   ]);
+}
+
+function renderEnemies(view) {
+  const { enemies } = view;
+  $('enemyCard').classList.toggle('hidden', !enemies.length);
+  const share = (value) => `${Math.round(value * 100)}%`;
+  redraw($('enemies'), enemies, () => enemies.map((enemy) => el('li', { class: enemy.dead ? 'dead' : null }, [
+    championIcon(enemy.name, 34),
+    el('div', { class: 'squad-main' }, [
+      el('p', { class: 'squad-name' }, [el('b', { text: enemy.name }), el('span', { class: 'squad-items' }, enemy.items.map((id) => itemIcon(id, 20)))]),
+      el('p', { class: 'squad-stats', text: enemy.armor === null ? 'Not fought yet'
+        : `${number.format(enemy.armor)} Armor \u00b7 ${number.format(enemy.mr)} Magic Resist \u00b7 ${number.format(enemy.maxHealth)} Health${enemy.estimated ? ' (estimated)' : ''}` }),
+      (enemy.taken > 0 || enemy.dealt > 0) && el('p', { class: 'squad-stats', text: `Deals ${share(enemy.taken)} of what hits you, takes ${share(enemy.dealt)} of your damage` })
+    ]),
+    enemy.next.length > 0 && el('div', { class: 'squad-next' }, [el('small', { text: 'Next' }), ...enemy.next.map((item) =>
+      el('span', { title: `${item.name}${item.started ? ', already started' : ''}` }, [itemIcon(item.id, 26, item.name), el('small', { text: share(item.chance) })]))])
+  ])));
 }
 
 function renderTrends(view) {
@@ -210,9 +230,10 @@ export function renderLive() {
     const pick = view.picks[side];
     if (pick?.shopping) pick.shopping.names = pick.shopping.buy.map((id) => view.names?.[id] || '');
     node.classList.toggle('marked', view.picks.mark?.side === side);
-    redraw(node, { pick, side, mark: view.picks.mark, notes: view.notes, sample: pick ? null : view.sample }, () => pickCard(pick, side, view));
+    redraw(node, { pick, side, mark: view.picks.mark, notes: view.notes, hints: view.hints, sample: pick ? null : view.sample }, () => pickCard(pick, side, view));
   }
   renderPlan(view);
+  renderEnemies(view);
   renderTrends(view);
   renderRank('first', first, view);
   renderRank('second', second, view);

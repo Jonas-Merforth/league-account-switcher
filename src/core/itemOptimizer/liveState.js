@@ -28,6 +28,8 @@ export function summarizeLiveGame(data, champions = []) {
       championId: champion?.id ?? null,
       alias: champion?.alias ?? null,
       name: champion?.name || text(player.championName) || 'Unknown champion',
+      // The name the damage tracker uses, which follows the client's language.
+      tracked: text(player.championName),
       lane: laneFromPosition(player.position),
       level: Number.isInteger(player.level) ? player.level : null,
       dead: !!player.isDead,

@@ -8,6 +8,7 @@ import {
 } from './advice.js';
 import { selectCandidates } from './buildSources.js';
 import { evaluateItems, MIN_INCOMING, MIN_OUTGOING } from './engine.js';
+import { forecast } from './forecast.js';
 import { buildContext, engineItem } from './gameContext.js';
 import { itemPool } from './roles.js';
 
@@ -49,7 +50,8 @@ function targetsView(context) {
 
 // `state` is the summarized game (liveState.js), `build` the site's numbers
 // for the champion (null when neither site answers).
-export function analyzeState({ state, game, tracked, data, build, matchup = null, opponent = null, hold = null, basis = null, planCount = 3 }) {
+export function analyzeState({ state, game, tracked, data, build, matchup = null, opponent = null, hold = null, basis = null, planCount = 3,
+  squad = null }) {
   const { me } = state;
   const finished = (id) => !data.items[id] || data.items[id].finished;
   const site = build ? selectCandidates(build, { isFinished: finished }) : [];
@@ -94,6 +96,17 @@ export function analyzeState({ state, game, tracked, data, build, matchup = null
   const plan = first && planCount ? planItems({ context, pool, engineItem: read, role, first, count: planCount }) : null;
   const swap = swapAdvice({ context, pool, engineItem: read, role });
   const nameOf = (id) => data.items[id]?.name;
+  const targets = targetsView(context);
+  const incoming = incomingSplit(context);
+  const ahead = squad && context.tracked ? forecast({ enemies: state.enemies.map((enemy) => ({ name: enemy.tracked, items: enemy.items.map((item) => item.id), build: squad(enemy) })),
+    context, pool, data, picks }) : null;
+  const enemies = state.enemies.map((enemy) => {
+    const body = targets.find((target) => target.name === enemy.tracked);
+    const next = ahead?.enemies.find((entry) => entry.name === enemy.tracked)?.next ?? [];
+    return { name: enemy.name, level: enemy.level, dead: enemy.dead, items: enemy.items.map((item) => item.id).filter((id) => data.items[id] && !data.items[id].minor),
+      armor: body?.armor ?? null, mr: body?.mr ?? null, maxHealth: body?.maxHealth ?? null, estimated: body?.estimated ?? true, dealt: body?.share ?? 0,
+      taken: incoming.attackers.find((attacker) => attacker.name === enemy.tracked)?.share ?? 0, next };
+  });
   return {
     context, pool,
     view: {
@@ -111,8 +124,8 @@ export function analyzeState({ state, game, tracked, data, build, matchup = null
       swap: swap?.swap ? { ...swap.swap, sellName: nameOf(swap.swap.sell), buyName: nameOf(swap.swap.buy) } : null,
       notes: liveStatsNote({ tracked, picks, rows, nameOf }),
       names: Object.fromEntries([...new Set(SIDES.flatMap((side) => shown[side]?.shopping?.buy ?? []))].map((id) => [id, nameOf(id)])),
-      targets: targetsView(context),
-      incoming: incomingSplit(context)
+      targets, incoming, enemies,
+      hints: ahead?.hints ?? []
     }
   };
 }

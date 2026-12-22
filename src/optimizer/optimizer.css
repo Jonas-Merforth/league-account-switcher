@@ -345,3 +345,23 @@ button.rank-row:hover { background: var(--panel-2); }
 @media (max-width: 560px) {
   .bought-time { width: 36px; font-size: 13px; }
 }
+
+/* ---- Enemies and team ---- */
+.squad { margin: 0; padding: 0; list-style: none; }
+.squad li { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+.squad li + li { border-top: 1px solid #232a34; }
+.squad .champion-icon { width: 34px; height: 34px; }
+.squad .dead .champion-icon { filter: grayscale(1); opacity: .6; }
+.squad-main { flex: 1; min-width: 0; }
+.squad-name { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; }
+.squad-items { display: inline-flex; flex-wrap: wrap; gap: 3px; }
+.squad-items .item-icon { width: 20px; height: 20px; border-radius: 4px; }
+.squad-stats { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.squad-next { display: flex; flex: none; align-items: flex-end; gap: 8px; }
+.squad-next small { display: block; color: var(--muted); font-size: 12px; text-align: center; }
+.squad-next > small { align-self: center; }
+.squad-next .item-icon { display: block; width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 5px; }
+.chip.soon { background: #2a2140; color: #c5aef6; }
+.pick-hint { margin-top: 9px; font-size: 13.5px; line-height: 1.5; }
+
+#trendCard { margin-top: 14px; }

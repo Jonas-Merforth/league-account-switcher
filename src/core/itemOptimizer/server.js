@@ -6,6 +6,7 @@ import { analyzeState, PickHold } from './analysis.js';
 import { restoreGame } from './gameLog.js';
 import { summarizeLiveGame } from './liveState.js';
 import { reviewGame, reviewSummary } from './review.js';
+import { SquadBuilds } from './squadBuilds.js';
 
 export const OPTIMIZER_PORT = 47633;
 const LIVE_TTL_MS = 1500;
@@ -46,6 +47,7 @@ export class OptimizerServer {
     this.url = null;
     this.live = { at: 0, request: null, data: null };
     this.hold = new PickHold();
+    this.squads = new SquadBuilds(builds);
   }
 
   start() {
@@ -191,7 +193,8 @@ export class OptimizerServer {
     const matchup = opponent ? await this.builds.matchup({ championId: me.championId, alias: me.alias,
       vsChampionId: opponent.championId, vsAlias: opponent.alias, lane: me.lane, vsLane: opponent.lane, tier })
       .catch(() => null) : null;
-    const result = analyzeState({ state, game, tracked, data, build, matchup, opponent, hold: this.hold });
+    const squad = (player) => this.squads.get(player, { mode: state.mode, tier });
+    const result = analyzeState({ state, game, tracked, data, build, matchup, opponent, hold: this.hold, squad });
     if (!result) return { inGame: true, ready: false };
     return { inGame: true, ready: true, gameTime: state.gameTime, champion: { id: me.championId, name: me.name }, trend: this.trend(), ...result.view };
   }
