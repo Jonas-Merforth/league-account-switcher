@@ -266,3 +266,82 @@ button.rank-row:hover { background: var(--panel-2); }
   .pick-gain strong { font-size: 22px; }
   .rank-value { width: 74px; }
 }
+
+/* ---- Trends ---- */
+:root { --physical: #cb6c33; --magic: #5b8aea; --true: #c9ced6; }
+.trends { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 18px 22px; }
+.trend { margin: 0; min-width: 0; }
+.trend figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-bottom: 4px; }
+.trend figcaption .sub { margin: 0; }
+.legend { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; margin-left: auto; color: var(--muted); font-size: 12.5px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--muted); }
+.key.physical { background: var(--physical); } .key.magic { background: var(--magic); } .key.true { background: var(--true); }
+.chart-frame { position: relative; }
+.chart { display: block; width: 100%; height: auto; touch-action: pan-y; }
+.chart:focus-visible { outline: 2px solid var(--blue); border-radius: 6px; }
+.grid-line { stroke: #242b35; stroke-width: 1; } .axis-line { stroke: #39424f; stroke-width: 1; }
+.axis-text { fill: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.line.physical { stroke: var(--physical); } .line.magic { stroke: var(--magic); }
+.dot { stroke: var(--panel); stroke-width: 2; } .dot.physical { fill: var(--physical); } .dot.magic { fill: var(--magic); }
+.cross { stroke: #5a6574; stroke-width: 1; } .buy-line { stroke: #6a5a34; stroke-width: 1; }
+.tip {
+  position: absolute; top: 4px; margin-left: 12px; padding: 7px 10px; background: var(--panel-3); border: 1px solid #3a4453; border-radius: 8px;
+  font-size: 12.5px; pointer-events: none; white-space: nowrap; box-shadow: 0 6px 18px rgba(0, 0, 0, .4);
+}
+.tip.flip { transform: translateX(calc(-100% - 24px)); }
+.tip small { color: var(--muted); }
+.tip p { display: flex; align-items: center; gap: 7px; } .tip span { color: var(--muted); }
+.buys { position: relative; height: 22px; }
+.buy-mark { position: absolute; transform: translateX(-50%); line-height: 0; }
+.buy-mark .item-icon { width: 18px; height: 18px; border-radius: 4px; box-shadow: 0 0 0 2px var(--panel); }
+
+/* ---- Past games ---- */
+.games-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 14px; margin-top: 14px; align-items: start; }
+.games-nav { padding: 8px; max-height: calc(100vh - 110px); overflow-y: auto; }
+.games-nav ol { margin: 0; padding: 0; list-style: none; }
+.game-row { display: flex; align-items: center; gap: 11px; width: 100%; padding: 7px 9px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.game-row:hover { background: var(--panel-2); }
+.game-row[aria-current="true"] { background: var(--panel-3); }
+.game-row:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.game-row b, .game-row small { display: block; } .game-row small { color: var(--muted); font-size: 12.5px; }
+.champion-icon { flex: none; border-radius: 50%; border: 1px solid var(--border); background: var(--panel-3); object-fit: cover; }
+.game-row .champion-icon { width: 32px; height: 32px; }
+.review { display: flex; flex-direction: column; gap: 14px; min-width: 0; transition: opacity .15s; }
+.review.loading { opacity: .5; }
+.review-head { display: flex; align-items: center; gap: 14px; }
+.review-head h2 { font-size: 21px; } .review-head .champion-icon { width: 48px; height: 48px; }
+.outcome { margin-left: auto; padding: 4px 14px; border-radius: 999px; font-weight: 600; font-size: 13.5px; }
+.outcome.win { background: #17301f; color: #8fe0b0; } .outcome.loss { background: #351a21; color: #f3a2af; }
+.headline { font-size: 16px; } .headline strong { font-size: 30px; color: var(--gold); font-variant-numeric: tabular-nums; }
+.purchases { margin: 0; padding: 0; list-style: none; }
+.bought { display: flex; gap: 13px; padding: 11px 0; }
+.bought + .bought { border-top: 1px solid #232a34; }
+.bought .item-icon { width: 40px; height: 40px; flex: none; border: 1px solid var(--border); border-radius: 6px; }
+.bought-time { flex: none; width: 42px; padding-top: 1px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.bought-text { min-width: 0; font-size: 13.5px; line-height: 1.5; color: #c6ced7; }
+.bought-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--text); font-size: 14.5px; }
+.grade { padding: 1px 10px; border-radius: 999px; background: var(--panel-3); color: var(--muted); font-size: 12px; font-weight: 600; }
+.grade.best { background: #17301f; color: #8fe0b0; } .grade.good { background: #12303a; color: #7fd8ea; }
+.grade.okay { background: #3a3016; color: #e6c36a; } .grade.poor { background: #351a21; color: #f3a2af; }
+.builds { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; align-items: center; margin: 0; }
+.builds dt { color: var(--muted); font-size: 13px; } .builds dd { margin: 0; }
+.build-icons { display: flex; flex-wrap: wrap; gap: 6px; }
+.build-icons .item-icon { width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 6px; }
+.split-bar { display: flex; gap: 2px; height: 8px; margin-bottom: 8px; }
+.split-bar i { border-radius: 4px; background: var(--muted); }
+.split-bar .physical { background: var(--physical); } .split-bar .magic { background: var(--magic); } .split-bar .true { background: var(--true); }
+.card .legend { margin-left: 0; }
+.foes { margin: 10px 0 0; padding: 0; list-style: none; }
+.foes li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 11px; padding: 6px 0; font-size: 13.5px; }
+.foes .champion-icon { width: 28px; height: 28px; }
+.foe-share { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 860px) {
+  .games-layout { grid-template-columns: minmax(0, 1fr); }
+  .games-nav { max-height: 236px; }
+}
+@media (max-width: 560px) {
+  .bought-time { width: 36px; font-size: 13px; }
+}

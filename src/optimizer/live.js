@@ -1,4 +1,5 @@
 // The Live game view: what to buy next and why.
+import { trendCharts } from './chart.js';
 import { $, el, gold, itemIcon, laneLabel, number, percent, redraw, shared, signed, whole } from './ui.js';
 
 export const SIDES = {
@@ -166,6 +167,12 @@ function renderPlan(view) {
   ]);
 }
 
+function renderTrends(view) {
+  const points = view.trend || [];
+  $('trendCard').classList.toggle('hidden', points.length < 5);
+  redraw($('trends'), points.length < 5 ? null : points.at(-1).t, () => trendCharts(points));
+}
+
 // Before there is enough fighting, what most players buy next is the best answer.
 function usualNext(view) {
   const bought = view.items.filter((row) => row.owned).length;
@@ -206,6 +213,7 @@ export function renderLive() {
     redraw(node, { pick, side, mark: view.picks.mark, notes: view.notes, sample: pick ? null : view.sample }, () => pickCard(pick, side, view));
   }
   renderPlan(view);
+  renderTrends(view);
   renderRank('first', first, view);
   renderRank('second', second, view);
   return undefined;

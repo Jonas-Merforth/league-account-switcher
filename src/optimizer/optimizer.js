@@ -1,5 +1,6 @@
 // The page's frame: switches views and keeps an eye on the running game.
 import { ownsLive, startBuilds, state as builds, updateBuilds } from './builds.js';
+import { openGames } from './games.js';
 import { liveLabel, renderLive } from './live.js';
 import { $, clock, getJson, readStored, shared, store } from './ui.js';
 
@@ -15,6 +16,7 @@ function showView(name) {
   document.body.dataset.view = known;
   for (const button of views) button.setAttribute('aria-selected', String(button.dataset.view === known));
   store(VIEW_KEY, known);
+  if (known === 'games' && shared.options) void openGames();
 }
 
 function showLiveStatus() {
@@ -44,7 +46,10 @@ async function poll() {
   if (!document.hidden) {
     try {
       const before = ownsLive();
+      const wasInGame = shared.live.inGame;
       shared.live = await getJson('/api/live');
+      // A finished game joins the list of saved ones.
+      if (wasInGame && !shared.live.inGame && document.body.dataset.view === 'games') void openGames(true);
       showLiveStatus();
       const now = ownsLive();
       const changed = now.size !== before.size || [...now].some((id) => !before.has(id));
@@ -72,6 +77,7 @@ async function start() {
     }
     return;
   }
+  if (document.body.dataset.view === 'games') void openGames();
   void startBuilds();
   void poll();
 }

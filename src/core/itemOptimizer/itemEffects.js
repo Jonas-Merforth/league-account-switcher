@@ -113,9 +113,10 @@ const EFFECTS = Object.freeze({
   3087: { complete: true, effects: (v) => [{ kind: 'nthAttack', every: 2.5, school: 'magic', base: v('ChainDamage', 60) }] },
   6699: { complete: true, effects: (v) => [{ kind: 'maxHealthProc', school: 'physical', cooldown: 10,
     percent: v('PercentCurrentHPMelee', 8) / 100 * 0.6, rangedMod: 0.75 }] },
-  // The crit is earned over the first minutes, the attack speed comes in bursts.
+  // The crit is earned attack by attack, so the first minutes see half of it.
+  // In 36 recorded purchases the full number was far too high.
   3032: { complete: true, effects: (v) => [{ kind: 'bonusStats',
-    stats: { crit: v('CritMax', 25) / 100, attackSpeed: v('ASMod', 0.3) * 0.4 } }] },
+    stats: { crit: v('CritMax', 25) / 100 * 0.6, attackSpeed: v('ASMod', 0.3) * 0.3 } }] },
   2512: { effects: () => [{ kind: 'damageAmp', scope: 'attack', percent: 0.15, uptime: 0.25 }] },
   3046: { complete: true, effects: () => [] },
   6675: { complete: true, effects: () => [{ kind: 'bonusStats', stats: { haste: 25 } }] },

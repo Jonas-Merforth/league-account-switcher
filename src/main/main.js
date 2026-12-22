@@ -135,6 +135,13 @@ const optimizerServer = new OptimizerServer({
   staticData: new StaticData({ cache: optimizerCache }),
   readGame: readLiveGame,
   readTracked: () => (settings.liveClientFeatures ? damageRecorder.optimizerSnapshot() : null),
+  readTrend: () => damageRecorder.gameLog?.points,
+  games: {
+    list: () => damageRecorder.history.list(),
+    has: (id) => damageRecorder.gameLogs.has(id),
+    log: (ids) => damageRecorder.gameLogs.readGame(ids),
+    summary: (id) => damageRecorder.history.read(id, 'champion')
+  },
   log
 });
 const friendRankService = new FriendRankService({ lcu, log });

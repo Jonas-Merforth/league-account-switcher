@@ -14,6 +14,7 @@
     </div>
     <nav class="views" role="tablist" aria-label="Item Optimizer views">
       <button id="viewLive" type="button" role="tab" aria-selected="true" aria-controls="live" data-view="live">Live game</button>
+      <button id="viewGames" type="button" role="tab" aria-selected="false" aria-controls="games" data-view="games">Past games</button>
       <button id="viewBuilds" type="button" role="tab" aria-selected="false" aria-controls="builds" data-view="builds">Champion builds</button>
     </nav>
   </header>
@@ -54,6 +55,13 @@
           </section>
         </div>
         <div class="col col-b">
+          <section id="trendCard" class="card hidden" aria-labelledby="trendTitle">
+            <header class="card-head"><div>
+              <h2 id="trendTitle">How the game moves</h2>
+              <p class="sub">Why the advice changes over time.</p>
+            </div></header>
+            <div id="trends" class="trends"></div>
+          </section>
           <section id="rankSecond" class="card" aria-labelledby="rankSecondTitle">
             <header class="card-head"><div>
               <h2 id="rankSecondTitle">Staying alive</h2>
@@ -70,7 +78,16 @@
         <summary>How these numbers are made</summary>
         <p>Damage and Staying alive are worked out from this game: your hits against each enemy&rsquo;s current Armor, Magic Resist and Health, and their hits against yours. Penetration, resistances and Health follow League&rsquo;s formulas. How far abilities grow with Attack Damage or Ability Power is an estimate, and how often effects like burns or shields really happen was measured in recorded games. <span class="chip est">&asymp;</span> marks items with an effect that is not fully counted.</p>
         <p>Items are ranked by what they add per 1,000 gold still to pay, so parts you own count. The win and pick rates come from the stat site and only break ties. Win rates of late items run high, because mostly long, winning games get that far.</p>
+        <p>Use the numbers to compare items, not as a promise. In about 600 recorded purchases the order held, but real damage rose by only half to two thirds of the number, because fights end sooner when you hit harder.</p>
       </details>
+    </div>
+  </main>
+
+  <main id="games" class="view" role="tabpanel" aria-labelledby="viewGames">
+    <p id="gamesMessage" class="message hidden" role="status"></p>
+    <div class="games-layout">
+      <nav class="card games-nav" aria-label="Saved games"><ol id="gamesList"></ol></nav>
+      <div id="review" class="review" aria-live="polite"></div>
     </div>
   </main>
 

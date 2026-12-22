@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { DamageIpCapture } from './damageIpCapture.js';
 import { DamageLive } from './damageLive.js';
 import { DamageHistory, withCapturedSources } from './damageHistory.js';
+import { GameLog, GameLogStore, matchResult } from './itemOptimizer/gameLog.js';
 import { normalizePlatformId } from './spectator/regions.js';
 import { discardTemporaryCapture } from './damageTemporaryFiles.js';
 import { DEFAULT_FIGHT_GAP } from './damageTracker.js';
@@ -154,6 +155,8 @@ export class DamageRecorder {
     this.retainResearch = !temporaryDirectory;
     this.temporarySessions = new Set();
     this.history = new DamageHistory(directory);
+    this.gameLogs = new GameLogStore(directory);
+    this.gameLog = null;
     this.leaguePath = leaguePath;
     this.readGame = readGame;
     this.readMatch = readMatch;
@@ -275,6 +278,7 @@ export class DamageRecorder {
     if (this.championRoles) this.live.setChampionRoles(this.championRoles);
     if (this.itemPrices) this.live.setItemPrices(this.itemPrices);
     this.finalized = false;
+    this.gameLog = new GameLog();
     try {
       if (this.retainResearch) fs.writeFileSync(this.file, JSON.stringify({ kind: 'start', at: new Date().toISOString(), schema: 1,
         purpose: 'Damage source validation; snapshots contain no damage measurements' }) + '\n', { flag: 'wx' });
@@ -335,6 +339,8 @@ export class DamageRecorder {
       }
       this.pollLive();
       this.pollTeam();
+      // For the item optimizer. Nothing else depends on it.
+      try { this.gameLog?.sample(data, () => this.optimizerSnapshot()); } catch { this.gameLog = null; }
     } catch (error) { this.error = error.message; this.stop(); }
     finally { this.pending = false; }
   }
@@ -530,8 +536,11 @@ export class DamageRecorder {
       summary.roster = this.roster.map(({ championName, team, position }) => ({ championName, team,
         ...(position && { position }) }));
     }
-    const context = { id, summary, recording: this.live, roster: this.roster, gameId, playerId, gameStartedAt, platformId };
+    const gameLog = this.gameLog;
+    try { gameLog?.finish(() => this.optimizerSnapshot()); } catch { /* The review then ends with the last purchase. */ }
+    const context = { id, summary, gameLog, recording: this.live, roster: this.roster, gameId, playerId, gameStartedAt, platformId };
     this.writeSummary(context);
+    this.writeGameLog(context);
     this.sessionDirectory = savedDirectory;
     this.finishTemporarySession(workingDirectory);
     if (gameId && playerId && this.readMatch && Number.isFinite(gameStartedAt)) void this.refreshMatchTotals(context);
@@ -543,6 +552,10 @@ export class DamageRecorder {
     fs.writeFileSync(file + '.tmp', JSON.stringify(summary, null, this.retainResearch ? 2 : 0));
     fs.renameSync(file + '.tmp', file);
     this.history.saved(id, summary);
+  }
+  writeGameLog({ id, gameLog }, result = null) {
+    if (!gameLog || gameLog.empty) return;
+    try { this.gameLogs.write(id, gameLog.data(result && { result })); } catch { /* Only the item review misses this game. */ }
   }
   finishTemporarySession(directory) {
     if (this.retainResearch) return;
@@ -585,6 +598,7 @@ export class DamageRecorder {
       if (team) summary.team = { ...team, state: 'final' };
       if (gold) summary.gold = { ...gold, state: 'final' };
       try { this.writeSummary(context); } catch (error) { if (recording === this.live) this.error ||= error.message; }
+      this.writeGameLog(context, matchResult(match, { championNames: this.championNames }));
     } else if (attempt < 10) {
       const timer = setTimeout(() => {
         this.matchRetries.delete(timer);

@@ -1,14 +1,18 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { DEFAULT_TIER, LANE_LABELS, selectCandidates, TIERS } from './buildSources.js';
+import { DEFAULT_TIER, LANE_LABELS, laneFromPosition, selectCandidates, TIERS } from './buildSources.js';
 import { analyzeState, PickHold } from './analysis.js';
+import { restoreGame } from './gameLog.js';
 import { summarizeLiveGame } from './liveState.js';
+import { reviewGame, reviewSummary } from './review.js';
 
 export const OPTIMIZER_PORT = 47633;
 const LIVE_TTL_MS = 1500;
 const ANALYSIS_TTL_MS = 2000;
-const PAGE_SCRIPTS = ['optimizer.js', 'ui.js', 'live.js', 'builds.js'];
+const PAGE_SCRIPTS = ['optimizer.js', 'ui.js', 'live.js', 'builds.js', 'games.js', 'chart.js'];
+const MAX_REVIEWS = 12;
+const GAME_LIST_TTL_MS = 60_000;
 const PAGE_FILES = Object.freeze({
   '/': ['index.html', 'text/html; charset=utf-8'],
   ...Object.fromEntries(PAGE_SCRIPTS.map((name) => [`/${name}`, [name, 'text/javascript; charset=utf-8']])),
@@ -24,12 +28,16 @@ class RequestError extends Error {
 // The Item Optimizer page, served to the user's own browser. It listens on
 // this computer only and answers read-only requests.
 export class OptimizerServer {
-  constructor({ pageDirectory, builds, staticData, readGame, readTracked = () => null, port = OPTIMIZER_PORT, log = () => {} }) {
+  constructor({ pageDirectory, builds, staticData, readGame, readTracked = () => null, readTrend = () => [], games = null, port = OPTIMIZER_PORT, log = () => {} }) {
     this.pageDirectory = pageDirectory;
     this.builds = builds;
     this.staticData = staticData;
     this.readGame = readGame;
     this.readTracked = readTracked;
+    this.readTrend = readTrend;
+    // Saved games: { list(), log(ids), summary(id) }.
+    this.games = games;
+    this.reviews = new Map();
     this.analyses = new Map();
     this.port = port;
     this.log = log;
@@ -113,6 +121,8 @@ export class OptimizerServer {
       if (url.pathname === '/api/live') return json(200, await this.liveState());
       if (url.pathname === '/api/build') return json(200, await this.build(url.searchParams));
       if (url.pathname === '/api/analysis') return json(200, await this.analysis(url.searchParams));
+      if (url.pathname === '/api/games') return json(200, await this.savedGames());
+      if (url.pathname === '/api/review') return json(200, await this.review(url.searchParams));
       throw new RequestError(404, 'Not found.');
     } catch (error) {
       if (!(error instanceof RequestError)) this.log(`Item optimizer: request failed (${error.message}).`, 'warn');
@@ -183,7 +193,70 @@ export class OptimizerServer {
       .catch(() => null) : null;
     const result = analyzeState({ state, game, tracked, data, build, matchup, opponent, hold: this.hold });
     if (!result) return { inGame: true, ready: false };
-    return { inGame: true, ready: true, gameTime: state.gameTime, champion: { id: me.championId, name: me.name }, ...result.view };
+    return { inGame: true, ready: true, gameTime: state.gameTime, champion: { id: me.championId, name: me.name }, trend: this.trend(), ...result.view };
+  }
+
+  trend() {
+    try { return this.readTrend() || []; } catch { return []; }
+  }
+
+  championNamed(data, name) {
+    const wanted = String(name || '').toLowerCase();
+    return data.champions.find((champion) => champion.name.toLowerCase() === wanted || champion.alias.toLowerCase() === wanted) || null;
+  }
+
+  // Reading every saved game takes a moment, so clicking through them does it once.
+  gameList() {
+    if (!this.games) return [];
+    if (!this.listed || Date.now() - this.listed.at > GAME_LIST_TTL_MS) this.listed = { at: Date.now(), games: this.games.list() };
+    return this.listed.games;
+  }
+
+  async savedGames() {
+    const data = await this.staticData.get();
+    this.listed = null;
+    return { games: this.gameList().map((game) => ({ id: game.id, startedAt: game.startedAt, champion: this.championNamed(data, game.champion)?.name ?? game.champion ?? null,
+      detail: game.recordings.some((part) => this.games.has(part.id)) })).filter((game) => game.champion) };
+  }
+
+  // A saved game does not change, so its review is worked out once.
+  async review(params) {
+    const id = params.get('game');
+    const game = this.gameList().find((entry) => entry.id === id);
+    if (!game) throw new RequestError(404, 'This game is not saved here.');
+    const data = await this.staticData.get();
+    const key = `${id}|${data.effectsLoaded}|${params.get('tier') || ''}`;
+    if (!this.reviews.has(key)) {
+      const result = this.reviewOf(game, data, params.get('tier') || DEFAULT_TIER);
+      this.reviews.set(key, result);
+      result.catch(() => this.reviews.delete(key));
+      while (this.reviews.size > MAX_REVIEWS) this.reviews.delete(this.reviews.keys().next().value);
+    }
+    return this.reviews.get(key);
+  }
+
+  async reviewOf(game, data, tier) {
+    const log = this.games.log(game.recordings.map((part) => part.id));
+    const moment = log && (log.visits[0] || log.end);
+    const summary = moment ? null : this.games.summary(game.id);
+    if (!moment && !summary) throw new RequestError(404, 'This game has nothing to review.');
+    const state = moment ? summarizeLiveGame(restoreGame(moment.game), data.champions) : null;
+    const own = summary?.gold?.teams?.flatMap((team) => team.players).find((player) => player.you);
+    const champion = state?.me?.championId ? data.champions.find((entry) => entry.id === state.me.championId) : this.championNamed(data, game.champion);
+    if (!champion) throw new RequestError(404, 'The champion of this game is unknown.');
+    const mode = state ? state.mode : summary.healing?.aram === false || own?.position ? 'ranked' : 'aram';
+    const lane = state ? state.me.lane : laneFromPosition(own?.position);
+    let build = null;
+    try { build = await this.builds.get({ championId: champion.id, alias: champion.alias, lane, mode, tier }); } catch { /* Items are then compared without the site. */ }
+    const review = moment ? reviewGame({ log, data, build }) : reviewSummary({ summary, champion, data, build, mode });
+    if (!review) throw new RequestError(404, 'There was too little fighting in this game to review it.');
+    const team = moment?.game.players.find((player) => player.you)?.team;
+    const mine = log?.result?.players.find((player) => player.championId === champion.id && (!team || player.team === team));
+    return { id: game.id, startedAt: game.startedAt, champion: { id: champion.id, name: champion.name }, mode,
+      modeLabel: state?.modeLabel ?? (mode === 'aram' ? 'ARAM' : 'Summoner\u2019s Rift'), lane,
+      win: mine ? mine.win : null, duration: log?.result?.duration ?? log?.end?.time ?? summary?.gameTime ?? null,
+      names: Object.fromEntries((review.trips || []).flatMap((trip) => trip.bought).map((item) => [item, data.items[item]?.name ?? `Item ${item}`])),
+      points: log?.points ?? [], rough: false, ...review };
   }
 
   async build(params) {

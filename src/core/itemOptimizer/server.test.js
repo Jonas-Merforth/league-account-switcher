@@ -47,7 +47,7 @@ function request(url, { host, headers = {}, method = 'GET' } = {}) {
   });
 }
 
-async function setup(t, { game, builds, tracked, matchup, data = staticData } = {}) {
+async function setup(t, { game, builds, tracked, matchup, games = null, trend, data = staticData } = {}) {
   const pageDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'optimizer-page-'));
   fs.writeFileSync(path.join(pageDirectory, 'index.html'), '<!doctype html><title>Item Optimizer</title>');
   fs.writeFileSync(path.join(pageDirectory, 'optimizer.js'), 'export {};');
@@ -59,6 +59,8 @@ async function setup(t, { game, builds, tracked, matchup, data = staticData } = 
     staticData: { get: async () => data },
     builds: { get: builds || (async (input) => { asked.push(input); return build; }), matchup: matchup || (async () => null) },
     readTracked: tracked || (() => null),
+    ...(trend && { readTrend: trend }),
+    games,
     readGame: game || (async () => { throw new Error('no game'); })
   });
   const url = await server.start();
@@ -281,4 +283,35 @@ test('without tracking the analysis lists the items but gives no numbers', async
   assert.ok(json.items.every((item) => item.offense === null && item.defense === null));
   const idle = await setup(t);
   assert.deepEqual((await request(`${idle.url}api/analysis`)).json, { inGame: false });
+});
+
+test('saved games are listed and reviewed once', async (t) => {
+  const reads = [];
+  const party = { name: 'Yasuo', attack: school(), ability: school(0, 6000), other: school(), attackHits: 0, abilityHits: 40, burnSeconds: 60 };
+  const scope = { fightSeconds: 200, items: {}, outgoing: [party], incoming: [{ name: 'Yasuo', attack: school(3000), other: school(), attackHits: 30, otherHits: 0 }] };
+  const moment = (time, items) => ({ time, tracked: { gameTime: time, penetration: { enemies: [] }, healing: { players: [] }, profile: { window: 600, game: scope, recent: scope, deaths: [] } },
+    game: { gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: time }, level: 11, gold: 300,
+      stats: { attackDamage: 80, abilityPower: 200, armor: 60, magicResist: 40, maxHealth: 2000, attackRange: 550 },
+      players: [{ champion: 'Ahri', model: 'Ahri', team: 'ORDER', you: true, position: 'MIDDLE', level: 11, items }, { champion: 'Yasuo', model: 'Yasuo', team: 'CHAOS', level: 11, items: [] }] } });
+  const id = '2026-12-01T10-00-00.000Z-aaaaaaaa';
+  const games = {
+    list: () => [{ id, startedAt: '2026-12-01T10:00:00Z', champion: 'Ahri', recordings: [{ id }] }, { id: 'other', startedAt: '2026-11-01T10:00:00Z', champion: 'Ahri', recordings: [{ id: 'other' }] }],
+    has: (part) => part === id,
+    log: (ids) => { reads.push(ids); return ids[0] === id ? { visits: [{ ...moment(800, []), before: [], after: [3135] }], end: moment(1500, [3135]), points: [{ t: 1 }],
+      result: { duration: 1600, players: [{ championId: 103, team: 'ORDER', win: true, items: [3135] }] } } : null; },
+    summary: () => null
+  };
+  const { url } = await setup(t, { data: analysisData, games, builds: async () => ({ ...build, items: [{ id: 3135, winRate: 55, pickRate: 20, games: 200, slot: 1 }] }) });
+  const list = (await request(`${url}api/games`)).json.games;
+  assert.deepEqual(list.map((game) => [game.id, game.champion, game.detail]), [[id, 'Ahri', true], ['other', 'Ahri', false]]);
+  const { status, json } = await request(`${url}api/review?game=${id}`);
+  assert.equal(status, 200);
+  assert.deepEqual([json.champion.name, json.win, json.duration, json.mode, json.lane], ['Ahri', true, 1600, 'ranked', 'middle']);
+  assert.equal(json.purchases[0].id, 3135);
+  assert.equal(json.names[3135], 'Void Staff');
+  await request(`${url}api/review?game=${id}`);
+  assert.equal(reads.length, 1);
+  assert.equal((await request(`${url}api/review?game=other`)).status, 404);
+  assert.equal((await request(`${url}api/review?game=../../secret`)).status, 404);
+  assert.deepEqual((await request(`${(await setup(t)).url}api/games`)).json, { games: [] });
 });
