@@ -1,4 +1,5 @@
 // The page's frame: switches views and keeps an eye on the running game.
+import { soundOn, startAlerts } from './alerts.js';
 import { ownsLive, startBuilds, state as builds, updateBuilds } from './builds.js';
 import { openGames } from './games.js';
 import { liveLabel, renderLive } from './live.js';
@@ -43,7 +44,8 @@ async function refreshAnalysis(force) {
 }
 
 async function poll() {
-  if (!document.hidden) {
+  // With sound on, a covered page keeps listening during a game.
+  if (!document.hidden || (soundOn() && shared.live.inGame)) {
     try {
       const before = ownsLive();
       const wasInGame = shared.live.inGame;
@@ -67,6 +69,7 @@ async function poll() {
 
 async function start() {
   for (const button of views) button.addEventListener('click', () => showView(button.dataset.view));
+  startAlerts();
   showView(readStored(VIEW_KEY));
   try {
     shared.options = await getJson('/api/options');

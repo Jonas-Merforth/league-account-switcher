@@ -4,6 +4,7 @@
 // and who dealt what to whom (the tracker's combat profile).
 
 import { championModelName } from '../damageSources.js';
+import { isAramGame } from '../goldTracker.js';
 import { estimatedBaseHealth, normalizeLivePercentPen } from '../penetrationTracker.js';
 import { MIN_INCOMING, MIN_OUTGOING } from './engine.js';
 import { itemEffects } from './itemEffects.js';
@@ -176,6 +177,7 @@ export function buildContext({ game, tracked, staticData, candidates, basis = nu
       // Healing in fights that no Wounds were on.
       unwounded: Math.max(0, number(enemy.combatReceived, number(enemy.received)) - number(enemy.woundApplied)),
       shieldAbsorbed: number(enemy.shieldAbsorbed),
+      takenAll: takenByEnemy,
       // An effect applied on hit stays on an enemy all fight once the player
       // deals about 40% of what that enemy takes; an even share is 20%.
       presence: takenByEnemy > 0 ? clamp(number(gameDealt.get(enemy.name)) / (PRESENCE_FULL_SHARE * takenByEnemy), 0, 1) : 0,
@@ -222,7 +224,8 @@ export function buildContext({ game, tracked, staticData, candidates, basis = nu
     attackShare: outgoingTotal > 0 ? outgoing.reduce((amount, party) => amount + sum(party.attack), 0) / outgoingTotal : 0,
     support: givenToAllies > 0 ? { amount: givenToAllies, fightSeconds: gameFights } : null,
     deaths: profile?.deaths || [],
-    // The player's own combat healing, scaled to the damage window in use.
-    healingReceived: gameIncoming > 0 ? number(mine?.combatReceived) * incomingTotal / gameIncoming : 0
+    // The player's own healing, scaled to the damage window in use. In ARAM
+    // healing between fights counts as well, like in the Defense card.
+    healingReceived: gameIncoming > 0 ? number(isAramGame(game.gameData) ? mine?.received ?? mine?.combatReceived : mine?.combatReceived) * incomingTotal / gameIncoming : 0
   };
 }

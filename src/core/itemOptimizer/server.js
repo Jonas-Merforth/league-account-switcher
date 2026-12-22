@@ -12,7 +12,7 @@ import { SquadBuilds } from './squadBuilds.js';
 export const OPTIMIZER_PORT = 47633;
 const LIVE_TTL_MS = 1500;
 const ANALYSIS_TTL_MS = 2000;
-const PAGE_SCRIPTS = ['optimizer.js', 'ui.js', 'live.js', 'builds.js', 'games.js', 'chart.js', 'sandbox.js'];
+const PAGE_SCRIPTS = ['optimizer.js', 'ui.js', 'live.js', 'builds.js', 'games.js', 'chart.js', 'sandbox.js', 'alerts.js'];
 const MAX_REVIEWS = 12;
 const GAME_LIST_TTL_MS = 60_000;
 const PAGE_FILES = Object.freeze({

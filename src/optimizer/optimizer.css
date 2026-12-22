@@ -395,3 +395,24 @@ button.rank-row:hover { background: var(--panel-2); }
 .sand-stats { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 10px 0 8px; padding: 0; list-style: none; font-size: 13px; }
 .sand-stats li { display: inline-flex; gap: 8px; } .sand-stats span { color: var(--muted); } .sand-stats b { font-variant-numeric: tabular-nums; font-weight: 600; }
 .sand-result details { margin-top: 4px; font-size: 13px; } .sand-result summary { color: var(--muted); cursor: pointer; }
+
+/* ---- Alerts and team ---- */
+.live-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 16px; min-height: 32px; margin-top: 10px; }
+.live-tools + #usual { margin-top: 6px; } .live-tools ~ #measured .picks { margin-top: 6px; }
+.live-tools .check { font-size: 13px; color: var(--muted); }
+.changed-line { flex: 1; min-width: 220px; padding: 7px 13px; border: 1px solid #7a6532; border-radius: 9px; background: #241f14; color: #f0d79a; font-size: 14px; }
+.pick.changed { animation: changed 1.1s ease-in-out 4; }
+@keyframes changed { 50% { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(214, 176, 90, .35); } }
+@media (prefers-reduced-motion: reduce) { .pick.changed { animation: none; border-color: var(--gold); box-shadow: 0 0 0 3px rgba(214, 176, 90, .35); } }
+#teamCard { margin-top: 14px; }
+.team { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 470px), 1fr)); gap: 0 30px; }
+.team li + li { border-top: 0; }
+.team li { border-bottom: 1px solid #232a34; }
+.mate-pick { display: flex; flex: 0 1 210px; align-items: center; gap: 10px; min-width: 0; }
+.mate-pick .item-icon { width: 32px; height: 32px; flex: none; border: 1px solid var(--border); border-radius: 5px; }
+.mate-pick b, .mate-pick small { display: block; line-height: 1.3; font-size: 13.5px; }
+.mate-pick small { color: var(--muted); font-size: 12px; }
+@media (max-width: 560px) {
+  .team li { flex-wrap: wrap; }
+  .mate-pick { flex-basis: 100%; padding-left: 46px; }
+}

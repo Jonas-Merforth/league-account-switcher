@@ -1,5 +1,6 @@
 // The Live game view: what to buy next and why.
 import { trendCharts } from './chart.js';
+import { forgetPick, watchPick } from './alerts.js';
 import { createSandbox } from './sandbox.js';
 import { $, championIcon, el, gold, itemIcon, laneLabel, number, percent, redraw, shared, signed, whole } from './ui.js';
 
@@ -189,6 +190,20 @@ function renderEnemies(view) {
   ])));
 }
 
+function renderTeam(view) {
+  const { team } = view;
+  $('teamCard').classList.toggle('hidden', !team.length);
+  redraw($('team'), team, () => team.map((mate) => el('li', { class: mate.dead ? 'dead' : null }, [
+    championIcon(mate.name, 34),
+    el('div', { class: 'squad-main' }, [
+      el('p', { class: 'squad-name' }, [el('b', { text: mate.name }), el('span', { class: 'squad-items' }, mate.items.map((id) => itemIcon(id, 20)))]),
+      el('p', { class: 'squad-stats', text: mate.pick ? mate.pick.reasons.join(' ') : mate.note })
+    ]),
+    mate.pick && el('div', { class: 'mate-pick' }, [itemIcon(mate.pick.id, 32, mate.pick.name), el('div', {}, [el('b', { text: mate.pick.name }),
+      el('small', { text: `${mate.pick.gain === null ? '' : `about ${whole(mate.pick.gain)} ${SIDES[mate.pick.side].noun}, `}${gold(mate.pick.cost)}` })])])
+  ])));
+}
+
 function renderTrends(view) {
   const points = view.trend || [];
   $('trendCard').classList.toggle('hidden', points.length < 5);
@@ -212,6 +227,7 @@ export function renderLive() {
   };
   const view = live.inGame && analysis?.ready && analysis.champion.id === live.me?.championId ? analysis : null;
   $('liveContent').classList.toggle('hidden', !view);
+  if (!live.inGame) forgetPick();
   if (!live.inGame) return say('No game is running. This page wakes up by itself when your match starts.');
   if (!view) return say('Reading your game\u2026');
   const [first, second] = sideOrder(view);
@@ -234,8 +250,10 @@ export function renderLive() {
     node.classList.toggle('marked', view.picks.mark?.side === side);
     redraw(node, { pick, side, mark: view.picks.mark, notes: view.notes, hints: view.hints, sample: pick ? null : view.sample }, () => pickCard(pick, side, view));
   }
+  watchPick(view, live.me.championId);
   renderPlan(view);
   renderEnemies(view);
+  renderTeam(view);
   sandbox ??= createSandbox($('sandbox'));
   sandbox.update({ owned: view.owned, mode: shared.live.mode, plan: view.plan?.build });
   renderTrends(view);

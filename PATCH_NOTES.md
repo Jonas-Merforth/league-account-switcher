@@ -11,6 +11,8 @@ Short, easy-readable notes for each release, with a quick overview followed by d
 - It turns the pick into what your gold buys right now, like “Buy now: Zeal + Scout’s Slingshot, then 850 g to go”, plans your next three items in the best order, and suggests a swap once your build is full and the gain is clear.
 - When Live Stats names another item, the page says so and explains the difference.
 - The Item Optimizer shows every enemy with their items, Armor, Magic Resist and Health, and what they will probably buy next. When that makes another item better for you, it gets a “Better soon” hint. The ranking itself always uses what is true right now.
+- The Item Optimizer lights up when the item to buy changes and says what it was before. If you want, it also plays a short sound, but not right after your own purchase.
+- Every teammate gets a suggestion too, so you can tell them what would help most. It is rougher than your own advice, because who they fight is estimated.
 - “What if” in the Item Optimizer: put any six items together and see at once what they change, in your running game or in a saved one. It also tells you when League doesn’t allow two items together.
 - Past games in the Item Optimizer: pick a saved game and see every item you bought, judged by what the fights said when you decided for it and by what came after. You also get the build that would have fit the game best next to yours, who you were up against, and whether you won. Games from now on are saved with all the details; older ones get a rough version.
 - Trend lines show how the damage you take, the enemies’ Armor and Magic Resist, and your own damage shift over the game, so you see why the advice changes.

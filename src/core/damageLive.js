@@ -15,7 +15,7 @@ import { DefenseTracker } from './defenseTracker.js';
 import { classifyPlayer } from './playerRole.js';
 import { StableRoster } from './stableRoster.js';
 import { readChampionReplication } from './liveReplication.js';
-import { summarizeCombat } from './itemOptimizer/combatEvents.js';
+import { summarizeCombat, summarizeTeammate } from './itemOptimizer/combatEvents.js';
 
 const RECAP_PAIR_WINDOW_MS = 2;
 const MAX_FIGHT_MARKERS = 100_000;
@@ -100,6 +100,8 @@ export class DamageLive {
     this.lastGameTime = null;
     // Game times the player died at, for the item optimizer.
     this.ownDeaths = [];
+    // Stats of every champion, for the item optimizer's advice to teammates.
+    this.sheets = new Map();
     this.maxReadPasses = 8;
     this.unverifiedHotfix = false;
     this.protocolError = null;
@@ -300,7 +302,10 @@ export class DamageLive {
       this.teamLive.replication({ time: tick, at: time });
       this.healing.replication(tick, time);
       const isChampion = (id) => this.teamLive.teams.has(id) || this.heroes.has(id);
-      for (const update of readChampionReplication(vector, isChampion)) {
+      for (const update of readChampionReplication(vector, isChampion, { sheets: true })) {
+        if (update.sheet || update.maxHealth !== undefined) {
+          this.sheets.set(update.id, { ...this.sheets.get(update.id), ...update.sheet, ...(update.maxHealth > 0 && { maxHealth: update.maxHealth }) });
+        }
         if (update.health !== undefined && this.teamLive.teams.has(update.id)) {
           this.teamLive.health({ id: update.id, health: update.health });
         }
@@ -846,6 +851,25 @@ export class DamageLive {
     };
     return summarizeCombat(this.tracker.events, { ownerId: this.owner, champions, labelOf, deaths: this.ownDeaths,
       now: Math.max(this.lastGameTime, this.tracker.lastTime) });
+  }
+  // What teammates have and whom they fight, for the item optimizer. `heroes`
+  // are the spectator feed's stat blocks, which know damage types.
+  teammates(heroes = null) {
+    if (this.protocolError || this.ownerConflict || !this.owner || this.lastGameTime === null) return [];
+    const team = this.teamLive.teams.get(this.owner);
+    if (!team) return [];
+    const nameOf = (id) => { const model = this.heroes.get(id); return model && this.rosterModels.has(model) ? this.rosterNames.get(model) || model : null; };
+    const names = new Map();
+    const allies = [];
+    for (const id of this.heroes.keys()) {
+      const name = nameOf(id);
+      const side = this.teamLive.teams.get(id);
+      if (!name || !side || id === this.owner) continue;
+      if (side === team) allies.push({ id, name }); else names.set(id, name);
+    }
+    const now = this.teamLive.events.at(-1)?.time ?? this.lastGameTime;
+    return allies.map(({ id, name }) => ({ name, sheet: this.sheets.get(id) ?? null,
+      combat: summarizeTeammate(this.teamLive.events, { id, names, now, dealtSplit: heroes?.get(id)?.damageToChampions, takenSplit: heroes?.get(id)?.damageTaken }) }));
   }
   // Every champion's healing, shield absorption, and health lost since the recording began.
   healingSnapshot(ownTaken, attackers = [], role = null) {

@@ -190,7 +190,8 @@ export class DamageRecorder {
   // What the item optimizer reads from the running recording.
   optimizerSnapshot() {
     const { gameTime, penetration, healing, defense } = this.snapshot('champion');
-    return { gameTime, penetration, healing, defense, role: this.live?.localRole() ?? null, profile: this.live?.combatProfile() || null };
+    return { gameTime, penetration, healing, defense, role: this.live?.localRole() ?? null,
+      teammates: this.live?.teammates(this.teamFeed?.latest?.heroes) ?? [], profile: this.live?.combatProfile() || null };
   }
   status(target, savedId) {
     const state = this.snapshot(target);

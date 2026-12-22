@@ -7,8 +7,11 @@ import { contextAfter, evaluateBuild, evaluateItem, evaluateItems, purchase, sel
 import { counterSides } from './itemEffects.js';
 
 export const BUILD_SLOTS = 6;
-// An item the champion hardly ever buys has to be clearly better to be named.
+// An item the champion rarely buys has to be clearly better to be named, one
+// that nobody buys even more so.
 const UNLISTED_FACTOR = 0.8;
+const RARE_FACTOR = 0.88;
+const RARE_PICK_RATE = 3;
 // Within this much of the best, what most players build decides.
 const TIE_MARGIN = 0.93;
 const MIN_GAIN = 0.03;
@@ -50,7 +53,9 @@ export function combined(result, role, key = 'perGold') {
 }
 
 const listed = (row) => row.site !== null && row.site !== undefined;
-const scoreOf = (row, side) => (row[side]?.perGold ?? 0) * (listed(row) ? 1 : UNLISTED_FACTOR);
+// How far players' own choices back an item.
+const trust = (row) => (!listed(row) ? UNLISTED_FACTOR : row.site.pickRate < RARE_PICK_RATE ? RARE_FACTOR : 1);
+const scoreOf = (row, side) => (row[side]?.perGold ?? 0) * trust(row);
 
 // Valued rows, best first. Items nobody builds step back a little.
 export function rank(rows, side) {
@@ -166,6 +171,10 @@ export function explain(row, item, side, context) {
       const shielded = [...context.sustain].sort((a, b) => b.shieldAbsorbed - a.shieldAbsorbed).slice(0, 2).filter((enemy) => enemy.shieldAbsorbed >= 1500);
       if (shielded.length) reasons.push(`It cuts shields: ${list(shielded.map((enemy) => `${enemy.name}’s blocked ${thousands(enemy.shieldAbsorbed)}`))}.`);
     }
+    if (kinds.has('apAmp') && context.me.ap >= 100 && !kinds.has('abilityBurn')) {
+      const amp = item.effects.find((effect) => effect.kind === 'apAmp').percent;
+      reasons.push(`It raises all of your Ability Power by ${percent(amp)}, and you already have ${thousands(context.me.ap)}.`);
+    }
     if (kinds.has('attackCopies')) reasons.push(`Its extra bolts copy your attacks, which are ${percent(context.attackShare)} of your damage.`);
     if (!reasons.length) {
       reasons.push(parts.effects > parts.stats ? 'Its effect adds the most to the hits you land.'
@@ -192,6 +201,9 @@ export function explain(row, item, side, context) {
   }
   return reasons.slice(0, 2);
 }
+
+// The same sentence about a teammate.
+export const aboutThem = (text) => text.replace(/\byour\b/g, 'their').replace(/\b(at|kills|catches) you\b/g, '$1 them').replace(/\byou\b/g, 'they');
 
 const usesSlot = (id, items) => !!items[id] && !items[id].minor;
 export const usedSlots = (owned, items) => owned.filter((id) => usesSlot(id, items)).length;
@@ -236,7 +248,7 @@ export function planItems({ context, pool, engineItem, role, first = null, count
   for (let step = 0; step < count; step++) {
     const rows = [...pool].map(([id, { site }]) => ({ item: engineItem(id), site })).filter(({ item }) => item)
       .map(({ item, site }) => ({ ...evaluateItem(item, current), site }));
-    const score = (row) => combined(row, role) * (listed(row) ? 1 : UNLISTED_FACTOR);
+    const score = (row) => combined(row, role) * trust(row);
     const open = rows.filter((row) => !row.owned && !row.blockedBy && (row.offense || row.defense || row.support));
     const chosen = (step === 0 && first && open.find((row) => row.id === first)) || open.sort((a, b) => score(b) - score(a))[0];
     if (!chosen || !(score(chosen) > 0)) break;

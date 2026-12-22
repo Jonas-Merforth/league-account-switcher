@@ -23,6 +23,10 @@
     <p id="liveMessage" class="message" role="status">Loading&hellip;</p>
 
     <div id="liveContent" class="hidden">
+      <div class="live-tools">
+        <p id="pickChanged" class="changed-line hidden" role="status"></p>
+        <label class="check"><input id="sound" type="checkbox"><span>Sound when the pick changes</span></label>
+      </div>
       <section id="usual" class="card usual hidden" aria-labelledby="usualTitle">
         <header class="card-head"><div>
           <h2 id="usualTitle">Most players buy next</h2>
@@ -78,6 +82,14 @@
           <p class="sub">Try any build against this game. Click an item to take it out, + to add one.</p>
         </div></header>
         <div id="sandbox"></div>
+      </section>
+
+      <section id="teamCard" class="card hidden" aria-labelledby="teamTitle">
+        <header class="card-head"><div>
+          <h2 id="teamTitle">Your team</h2>
+          <p class="sub">What would help each teammate most. Rougher than your own advice: who they fight is estimated.</p>
+        </div></header>
+        <ul id="team" class="squad team"></ul>
       </section>
 
       <section id="trendCard" class="card hidden" aria-labelledby="trendTitle">

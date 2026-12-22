@@ -11,6 +11,7 @@ import { evaluateItems, MIN_INCOMING, MIN_OUTGOING } from './engine.js';
 import { forecast } from './forecast.js';
 import { buildContext, engineItem } from './gameContext.js';
 import { itemPool } from './roles.js';
+import { teammateAdvice } from './teammates.js';
 
 const MATCHUP_MIN_GAMES = 30;
 const SIDES = ['offense', 'defense', 'support'];
@@ -126,6 +127,7 @@ export function analyzeState({ state, game, tracked, data, build, matchup = null
       notes: liveStatsNote({ tracked, picks, rows, nameOf }),
       names: Object.fromEntries([...new Set(SIDES.flatMap((side) => shown[side]?.shopping?.buy ?? []))].map((id) => [id, nameOf(id)])),
       targets, incoming, enemies,
+      team: squad && context.tracked ? teammateAdvice({ allies: state.allies, tracked, own: context, enemies: state.enemies, squad, data, mode: state.mode }) : [],
       hints: ahead?.hints ?? []
     }
   };

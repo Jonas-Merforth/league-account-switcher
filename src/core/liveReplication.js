@@ -77,7 +77,18 @@ const validHealth = (value) => Number.isFinite(value) && value >= 0 && value < M
 const validGold = (value) => Number.isFinite(value) && value >= 0 && value < MAX_GOLD;
 const validResist = (value) => Number.isFinite(value) && value >= MIN_RESIST && value <= MAX_RESIST;
 
-export function readChampionReplication(vector, isChampion) {
+// Offensive stats League sends for every champion, by bank and field. Compared
+// with the shop values of owned items in recorded games.
+const SHEET_FIELDS = {
+  [STATS_BANK]: { 3: 'armor', 5: 'attackSpeed', 7: 'baseAd', 8: 'crit', 12: 'ap', 13: 'magicPenFlat', 15: 'bonusAd', 19: 'armorPenMult', 23: 'magicPenMult', 29: 'mr' },
+  [BONUS_STATS_BANK]: { 0: 'haste', 3: 'bonusArmor', 4: 'bonusMr', 22: 'lethality' }
+};
+const sheetMask = (bank) => Object.keys(SHEET_FIELDS[bank]).reduce((mask, field) => mask | (1 << Number(field)), 0);
+const SHEET_MASKS = { [STATS_BANK]: sheetMask(STATS_BANK), [BONUS_STATS_BANK]: sheetMask(BONUS_STATS_BANK) };
+const validStat = (value) => Number.isFinite(value) && value >= -100 && value < 100_000;
+
+// With `sheets`, every update also carries the offensive stats it holds.
+export function readChampionReplication(vector, isChampion, { sheets = false } = {}) {
   const records = new PacketReader(vector);
   const updates = [];
   while (records.offset < vector.length) {
@@ -91,6 +102,11 @@ export function readChampionReplication(vector, isChampion) {
       const fields = records.vector(4).readUInt32LE();
       const payload = records.vector(records.next());
       if (!champion) continue;
+      if (sheets && (fields & (SHEET_MASKS[bank] ?? 0))) {
+        const names = SHEET_FIELDS[bank];
+        const vals = readBankFields(payload, fields, bank === STATS_BANK ? BANK2_VARINTS : null, bank === STATS_BANK ? 29 : 22);
+        if (vals) for (const [field, name] of Object.entries(names)) if (validStat(vals[field])) (ensure().sheet ??= {})[name] = vals[field];
+      }
       if (bank === HEALTH_BANK && (fields & BANK5_VITAL_MASK)) {
         const vals = readBankFields(payload, fields, null, 5);
         if (!vals) continue;
