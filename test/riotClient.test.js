@@ -87,3 +87,28 @@ test('missing and malformed Riot Client lockfiles are not running', () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('launchLeague uses a longer request timeout and getEulaAgreement queries the EULA endpoint', async () => {
+  const api = new RiotClientApi();
+  const calls = [];
+  api.request = async (method, endpoint, body, options) => {
+    calls.push({ method, endpoint, body, options });
+    return { ok: true };
+  };
+  await api.launchLeague();
+  await api.getEulaAgreement();
+  assert.deepEqual(calls, [
+    {
+      method: 'POST',
+      endpoint: '/product-launcher/v1/products/league_of_legends/patchlines/live',
+      body: undefined,
+      options: { timeoutMs: 20_000 }
+    },
+    {
+      method: 'GET',
+      endpoint: '/eula/v1/agreement',
+      body: undefined,
+      options: undefined
+    }
+  ]);
+});

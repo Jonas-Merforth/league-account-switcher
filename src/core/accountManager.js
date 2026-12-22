@@ -28,10 +28,15 @@ const RESTORE_LOGIN_WAIT_MS = 30_000;
 const NO_SESSION_WAIT_MS = 12_000;
 const BACKGROUND_PREFILL_WAIT_MS = 30_000;
 const CAPTCHA_GRACE_MS = 120_000;
-const LOGIN_POLL_INTERVAL_MS = 500;
-// After sign-in (especially via the login form), give the client a moment to reach the main UI
-// before re-issuing the League launch, otherwise it can ignore the launch request.
+const LOGIN_POLL_INTERVAL_MS = 100;
+const IDENTITY_POLL_INTERVAL_MS = 150;
+const IDENTITY_ATTEMPTS = 65;
+// Maximum wait for Riot's post-sign-in state (EULA / main UI) before issuing the League launch.
+// Usually resolves in ~400-700ms once GET /eula/v1/agreement reports Accepted.
 const LEAGUE_LAUNCH_SETTLE_MS = 4_000;
+const LEAGUE_LAUNCH_READY_POLL_MS = 150;
+const LEAGUE_LAUNCH_TRANSIENT_RETRIES = 6;
+const LEAGUE_LAUNCH_TRANSIENT_RETRY_MS = 300;
 // If the client sits on the login screen this long, the restored session was rejected; stop waiting
 // and fall back to the typed login instead of burning the full restore timeout. Measured (2026-07-03
 // logs): a valid restored session goes ECONNREFUSED -> authorized ~3s after launch and NEVER reports
@@ -44,12 +49,14 @@ const LATE_RESTORE_GRACE_MS = 500;
 // League launch verification: a previously-running League can leave residue that no-ops a single
 // launch, so command the launch, wait for League's lockfile to appear, and retry if it doesn't.
 const LEAGUE_UP_WAIT_MS = 15_000;
+const LEAGUE_POLL_INTERVAL_MS = 150;
 const LEAGUE_LAUNCH_ATTEMPTS = 3;
 const GRACEFUL_QUIT_WAIT_MS = 9_000;
+const GRACEFUL_QUIT_POLL_INTERVAL_MS = 75;
 // League's lockfile appears before all LCU plugins are necessarily ready. Keep the switch alive long
 // enough for gameflow to answer before using the captured party ID to rejoin the previous lobby.
 const LOBBY_REJOIN_READY_WAIT_MS = 30_000;
-const LOBBY_REJOIN_POLL_INTERVAL_MS = 500;
+const LOBBY_REJOIN_POLL_INTERVAL_MS = 200;
 const LOBBY_REJOIN_CONFIRM_WAIT_MS = 5_000;
 // A real logged-in session YAML is ~2.5KB; an empty/signed-out one is ~0.5KB (just the device id).
 const MIN_SESSION_YAML_BYTES = 1_000;
@@ -78,6 +85,14 @@ export function identityMatchesAccount(account, identity) {
 // conventional "not ready" response, so it is safe to retry only this narrow rejection.
 function isTransientLobbyStartupError(error) {
   return /Gameflow prevented a lobby/i.test(String(error?.message || ''));
+}
+
+export function isLeagueAlreadyLaunchedError(error) {
+  return /\b423\b|already_launched/i.test(String(error?.message || ''));
+}
+
+export function isTransientLeagueLaunchError(error) {
+  return /\b(464|503)\b|eula_not_accepted/i.test(String(error?.message || ''));
 }
 
 function idleStatus() {
@@ -410,6 +425,15 @@ export class AccountManager {
       }
     }
 
+    // Start DPAPI decryption for the target account immediately so it overlaps with settings
+    // capture, graceful quit, and process shutdown instead of blocking the session restore.
+    const hasSession = !forceLogin && hasSnapshot(account.id);
+    const willAutoType = Boolean(account.username && account.passwordEnc);
+    const prefetchedSnapshotPromise = hasSession ? this._decryptSnapshot(account.id) : null;
+    prefetchedSnapshotPromise?.catch(() => {});
+    const prefetchedPasswordPromise = (!hasSession && willAutoType) ? dpapiUnprotect(account.passwordEnc) : null;
+    prefetchedPasswordPromise?.catch(() => {});
+
     // Capture outgoing settings before closing League. This also drains any pending post-game
     // capture, so it cannot run later against the next account's configuration.
     await this._releaseSettingsLock();
@@ -418,6 +442,9 @@ export class AccountManager {
 
     // 2. Gracefully quit the running client first so the OUTGOING account's rotated tokens flush to
     // disk, then snapshot it. A graceful quit (not a logout) keeps the session valid server-side.
+    // When no outgoing account will be snapshotted (e.g. login screen, unknown account, or same
+    // account), skip the graceful-quit wait and proceed straight to force-closing.
+    let outgoingSavePromise = null;
     if (this.riot.isRunning()) {
       const outgoingName = await this.riot.getSignedInName().catch(() => null);
       this._assertActiveSwitchRun(runId);
@@ -427,12 +454,15 @@ export class AccountManager {
         this._rememberLobbyRejoinTarget(capturedLobby, runId);
       }
       this._assertActiveSwitchRun(runId);
-      this._setStage('closing', 'Closing the Riot Client (saving current session)…', runId);
-      await this._gracefulQuitAndWait();
-      this._assertActiveSwitchRun(runId);
-      if (this.currentAccountId && this.currentAccountId !== account.id) {
-        await this._snapshotOutgoing(this.currentAccountId, outgoingName);
+      const outgoingAccount = this._findOutgoingAccountToSnapshot(this.currentAccountId, account.id, outgoingName);
+      if (outgoingAccount) {
+        this._setStage('closing', 'Closing the Riot Client (saving current session)…', runId);
+        await this._gracefulQuitAndWait();
         this._assertActiveSwitchRun(runId);
+        const prepared = this._prepareOutgoingSnapshot(outgoingAccount, outgoingName);
+        if (prepared) {
+          outgoingSavePromise = this._commitOutgoingSnapshot(prepared);
+        }
       }
     }
 
@@ -446,11 +476,9 @@ export class AccountManager {
 
     // 4. Fast path: restore the saved session set. Otherwise (or when forcing a fresh login to repair a
     // non-persistable session) clear any stale session so the login form shows and we type a new one.
-    const hasSession = !forceLogin && hasSnapshot(account.id);
-    const willAutoType = Boolean(account.username && account.passwordEnc);
     if (hasSession) {
       this._setStage('restoring', `Restoring saved session for ${account.label}…`, runId);
-      await this._restoreSnapshot(account.id);
+      await this._restoreSnapshot(account.id, prefetchedSnapshotPromise);
       this._logSessionFileState('restored');
     } else if (forceLogin) {
       this._setStage('restoring', `Re-logging in ${account.label} — clearing the old session so a fresh "Stay signed in" login can be typed…`, runId);
@@ -526,7 +554,9 @@ export class AccountManager {
       if (hasSession) {
         this.log('Account switch: restored session did not auto-sign-in (likely revoked/expired); falling back to login form.', 'warn');
       }
-      const password = account.passwordEnc ? await dpapiUnprotect(account.passwordEnc) : '';
+      const password = account.passwordEnc
+        ? await (prefetchedPasswordPromise ?? dpapiUnprotect(account.passwordEnc))
+        : '';
       if (account.username && password) {
         if (hasSession) {
           this._setStage('logging-in', `Saved session not accepted (was Riot "Sign out" used?); typing the login for ${account.username}.`, runId);
@@ -606,14 +636,14 @@ export class AccountManager {
     await this._verifySignedInAccount(account, runId);
 
     // 8. Launch League and verify it actually comes up. A previously-running League can leave state
-    // that makes a single launch silently no-op, so command the launch (API, CLI fallback), wait for
-    // League's lockfile to appear, and retry.
+    // that makes a single launch silently no-op, so wait for Riot's post-login state (EULA ready),
+    // command the launch (API, CLI fallback), wait for League's lockfile to appear, and retry.
     let leagueUp = false;
     if (execution.launchLeague) {
       this._setStage('launching-league', 'Signed in; launching League…', runId);
-      await delay(LEAGUE_LAUNCH_SETTLE_MS);
+      await this._waitForLaunchReady(runId);
       this._assertActiveSwitchRun(runId);
-      leagueUp = await this._launchLeague(servicesPath);
+      leagueUp = await this._launchLeague(servicesPath, runId);
       this._assertActiveSwitchRun(runId);
     }
 
@@ -628,9 +658,13 @@ export class AccountManager {
 
     // 8b. Wait for account settings, apply them to the live client's cache/server, and verify.
     // Lockfile creation alone happens too early to prove that settings finished downloading.
+    // Overlap the post-login DPAPI session snapshot with settings sync so its PowerShell cost runs
+    // while we are already waiting for League's LCU settings plugin.
     let settingsWarning = '';
+    let postLoginCapturePromise = null;
     try {
       if (leagueUp && this._settingsLockActive) {
+        postLoginCapturePromise = this._captureAfterLogin(account, { notify: false });
         this._setStage('syncing-settings', 'Applying shared settings to the signed-in account…', runId);
         await this.settingsSync.complete?.({ account, assertCurrent: () => this._assertActiveSwitchRun(runId) });
         this._assertActiveSwitchRun(runId);
@@ -644,8 +678,20 @@ export class AccountManager {
     }
 
     // 9. Capture a fresh session so the next switch uses the fast path.
-    const capturedSession = await this._captureAfterLogin(account);
-    this._assertActiveSwitchRun(runId);
+    let capturedSession = false;
+    if (postLoginCapturePromise) {
+      capturedSession = await postLoginCapturePromise;
+      this._assertActiveSwitchRun(runId);
+      if (capturedSession) this._afterSessionCaptured(account, 'post-login');
+    } else {
+      capturedSession = await this._captureAfterLogin(account);
+      this._assertActiveSwitchRun(runId);
+    }
+
+    if (outgoingSavePromise) {
+      await outgoingSavePromise;
+      this._assertActiveSwitchRun(runId);
+    }
 
     this.currentAccountId = account.id;
     this._save();
@@ -683,30 +729,52 @@ export class AccountManager {
     return true;
   }
 
-  // Re-snapshot the outgoing account's just-flushed session (after a graceful quit) so switching
-  // back stays on the fast path. Skips if the signed-in account doesn't match (avoids mislabeling).
-  async _snapshotOutgoing(id, signedInName) {
-    const outgoing = this.accounts.find((item) => item.id === id);
-    if (!outgoing) return;
+  _findOutgoingAccountToSnapshot(currentId, targetId, signedInName) {
+    if (!currentId || currentId === targetId) return null;
+    const outgoing = this.accounts.find((item) => item.id === currentId);
+    if (!outgoing) return null;
     if (!signedInName || this._identityMismatch(outgoing, signedInName)) {
       this.log(`Account switch: signed-in "${signedInName}" != expected "${outgoing.lastSummonerName}"; skipping outgoing save.`, 'warn');
-      return;
+      return null;
     }
+    return outgoing;
+  }
+
+  // Synchronously read the just-flushed outgoing session bundle into memory before the Riot dir is
+  // touched for the incoming account; DPAPI encryption and disk write happen asynchronously after.
+  _prepareOutgoingSnapshot(outgoing, signedInName) {
     try {
       const manifest = readSessionBundle(this._riotClientDir());
       const yaml = bundlePrimaryYaml(manifest);
       if (hasPersistedSession(yaml) && yaml.length >= MIN_SESSION_YAML_BYTES) {
-        await this._saveSnapshot(id, manifest);
-        outgoing.sessionCapturedAt = new Date().toISOString();
-        if (signedInName) outgoing.lastSummonerName = signedInName;
-        this.log(`Account switch: saved fresh session for ${outgoing.label} before closing.`);
-        this._afterSessionCaptured(outgoing, 'switch-away');
-      } else {
-        this.log(`Account switch: outgoing ${outgoing.label} had no usable session to save (yaml ${yaml.length}B).`);
+        return { outgoing, signedInName, manifest };
       }
+      this.log(`Account switch: outgoing ${outgoing.label} had no usable session to save (yaml ${yaml.length}B).`);
     } catch (error) {
       this.log(`Account switch: could not save outgoing session: ${error.message}`, 'warn');
     }
+    return null;
+  }
+
+  async _commitOutgoingSnapshot({ outgoing, signedInName, manifest }) {
+    try {
+      await this._saveSnapshot(outgoing.id, manifest);
+      outgoing.sessionCapturedAt = new Date().toISOString();
+      if (signedInName) outgoing.lastSummonerName = signedInName;
+      this.log(`Account switch: saved fresh session for ${outgoing.label} before closing.`);
+      this._afterSessionCaptured(outgoing, 'switch-away');
+    } catch (error) {
+      this.log(`Account switch: could not save outgoing session: ${error.message}`, 'warn');
+    }
+  }
+
+  // Re-snapshot the outgoing account's just-flushed session (after a graceful quit) so switching
+  // back stays on the fast path. Skips if the signed-in account doesn't match (avoids mislabeling).
+  async _snapshotOutgoing(id, signedInName) {
+    const outgoing = this._findOutgoingAccountToSnapshot(id, null, signedInName);
+    if (!outgoing) return;
+    const prepared = this._prepareOutgoingSnapshot(outgoing, signedInName);
+    if (prepared) await this._commitOutgoingSnapshot(prepared);
   }
 
   _logSessionFileState(tag) {
@@ -720,7 +788,7 @@ export class AccountManager {
 
   // Best-effort capture right after a fresh login (token is valid now). The freshest, most reliable
   // snapshot happens on the next switch-away via graceful quit; this just seeds a first-time account.
-  async _captureAfterLogin(account) {
+  async _captureAfterLogin(account, { notify = true } = {}) {
     try {
       const identity = await this.riot.getIdentity();
       if (!identityMatchesAccount(account, identity)) throw new Error('Signed-in identity no longer matches this account; snapshot was not replaced.');
@@ -731,7 +799,7 @@ export class AccountManager {
         account.sessionCapturedAt = new Date().toISOString();
         account.puuid = identity.puuid;
         if (identity.riotId) account.lastSummonerName = identity.riotId;
-        this._afterSessionCaptured(account, 'post-login');
+        if (notify) this._afterSessionCaptured(account, 'post-login');
         return true;
       }
     } catch (error) {
@@ -741,7 +809,7 @@ export class AccountManager {
   }
 
   async _verifySignedInAccount(account, runId) {
-    for (let attempt = 0; attempt < 20; attempt++) {
+    for (let attempt = 0; attempt < IDENTITY_ATTEMPTS; attempt++) {
       this._assertActiveSwitchRun(runId);
       const identity = await this.riot.getIdentity();
       this._assertActiveSwitchRun(runId);
@@ -751,7 +819,7 @@ export class AccountManager {
         if (identity.riotId) account.lastSummonerName = identity.riotId;
         return identity;
       }
-      await delay(500);
+      await delay(IDENTITY_POLL_INTERVAL_MS);
     }
     throw new Error('Riot authorized the login but its account identity is not ready. Try switching again.');
   }
@@ -800,30 +868,82 @@ export class AccountManager {
   }
 
   // League writes its lockfile once the client window is up; poll for it to confirm a real launch.
-  async _waitForLeague(timeoutMs) {
+  async _waitForLeague(timeoutMs, runId = null) {
     const lockfile = this._leagueLockfilePath();
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (runId) this._assertActiveSwitchRun(runId);
       if (fs.existsSync(lockfile)) return true;
-      await delay(1_500);
+      await delay(LEAGUE_POLL_INTERVAL_MS);
     }
     return false;
   }
 
-  // Command League to launch and confirm it actually starts, retrying. Prefers the product-launcher
-  // API (deterministic) and falls back to the CLI launch.
-  async _launchLeague(servicesPath) {
-    this.log(`Account switch: verifying League via lockfile ${this._leagueLockfilePath()} (set a correct League path if this never appears).`);
-    for (let attempt = 1; attempt <= LEAGUE_LAUNCH_ATTEMPTS; attempt += 1) {
+  // Wait for Riot's post-sign-in EULA check to finish instead of burning a fixed 4s sleep. Falls
+  // back to the full LEAGUE_LAUNCH_SETTLE_MS cap if the endpoint is unavailable or pending.
+  async _waitForLaunchReady(runId = null, maxWaitMs = LEAGUE_LAUNCH_SETTLE_MS) {
+    const lockfile = this._leagueLockfilePath();
+    if (fs.existsSync(lockfile)) return;
+    if (typeof this.riot.getEulaAgreement !== 'function') {
+      await delay(maxWaitMs);
+      return;
+    }
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      if (runId) this._assertActiveSwitchRun(runId);
+      if (fs.existsSync(lockfile)) return;
+      const agreement = await this.riot.getEulaAgreement().catch(() => null);
+      if (runId) this._assertActiveSwitchRun(runId);
+      if (agreement?.acceptance === 'Accepted') return;
+      await delay(LEAGUE_LAUNCH_READY_POLL_MS);
+    }
+  }
+
+  async _requestLeagueLaunchApi(attempt, runId = null) {
+    const lockfile = this._leagueLockfilePath();
+    for (let retry = 0; retry <= LEAGUE_LAUNCH_TRANSIENT_RETRIES; retry += 1) {
+      if (runId) this._assertActiveSwitchRun(runId);
+      if (fs.existsSync(lockfile)) return { accepted: true, alreadyUp: true };
       try {
         await this.riot.launchLeague();
         this.log(`Account switch: requested League launch via product-launcher API (attempt ${attempt}).`);
+        return { accepted: true, alreadyUp: false };
       } catch (error) {
-        this.log(`Account switch: product-launcher API failed (${error.message}); using CLI launch.`, 'warn');
+        if (error?.code === 'SWITCH_RUN_CANCELLED') throw error;
+        if (isLeagueAlreadyLaunchedError(error)) {
+          this.log(`Account switch: Riot reports League is already launching (attempt ${attempt}).`);
+          return { accepted: true, alreadyUp: false };
+        }
+        if (isTransientLeagueLaunchError(error) && retry < LEAGUE_LAUNCH_TRANSIENT_RETRIES) {
+          await delay(LEAGUE_LAUNCH_TRANSIENT_RETRY_MS);
+          continue;
+        }
+        return { accepted: false, error };
+      }
+    }
+    return { accepted: false, error: new Error('League launch request did not complete.') };
+  }
+
+  // Command League to launch and confirm it actually starts, retrying. Prefers the product-launcher
+  // API (deterministic) and falls back to the CLI launch.
+  async _launchLeague(servicesPath, runId = null) {
+    this.log(`Account switch: verifying League via lockfile ${this._leagueLockfilePath()} (set a correct League path if this never appears).`);
+    if (fs.existsSync(this._leagueLockfilePath())) {
+      this.log('Account switch: League client is up (lockfile found).');
+      return true;
+    }
+    for (let attempt = 1; attempt <= LEAGUE_LAUNCH_ATTEMPTS; attempt += 1) {
+      const apiResult = await this._requestLeagueLaunchApi(attempt, runId);
+      if (apiResult.alreadyUp) {
+        this.log('Account switch: League client is up (lockfile found).');
+        return true;
+      }
+      if (!apiResult.accepted) {
+        this.log(`Account switch: product-launcher API failed (${apiResult.error?.message || 'unknown'}); using CLI launch.`, 'warn');
         await launchRiotClient(servicesPath).catch((launchError) =>
           this.log(`Account switch: CLI launch failed: ${launchError.message}`, 'warn'));
       }
-      if (await this._waitForLeague(LEAGUE_UP_WAIT_MS)) {
+      if (await this._waitForLeague(LEAGUE_UP_WAIT_MS, runId)) {
         this.log('Account switch: League client is up (lockfile found).');
         return true;
       }
@@ -853,7 +973,7 @@ export class AccountManager {
         this.log('Account switch: Riot Client exited gracefully.');
         return;
       }
-      await delay(500);
+      await delay(GRACEFUL_QUIT_POLL_INTERVAL_MS);
     }
     this.log('Account switch: Riot Client did not exit in time; will force-kill.', 'warn');
   }
@@ -1038,17 +1158,23 @@ export class AccountManager {
     writeSnapshot(id, await dpapiProtect(JSON.stringify(manifest)));
   }
 
+  // Decrypt and parse an account's saved session bundle without writing it yet so decryption can
+  // overlap with outgoing shutdown work.
+  async _decryptSnapshot(id) {
+    const decrypted = await dpapiUnprotect(readSnapshot(id));
+    try {
+      const manifest = JSON.parse(decrypted);
+      if (!manifest || typeof manifest !== 'object') throw new Error('not a manifest');
+      return manifest;
+    } catch {
+      return { 'Data/RiotGamesPrivateSettings.yaml': Buffer.from(decrypted, 'utf8').toString('base64') };
+    }
+  }
+
   // Decrypt and write an account's saved session bundle back to disk. Falls back to treating a
   // legacy snapshot (raw YAML, pre-bundle format) as just the primary session file.
-  async _restoreSnapshot(id) {
-    const decrypted = await dpapiUnprotect(readSnapshot(id));
-    let manifest;
-    try {
-      manifest = JSON.parse(decrypted);
-      if (!manifest || typeof manifest !== 'object') throw new Error('not a manifest');
-    } catch {
-      manifest = { 'Data/RiotGamesPrivateSettings.yaml': Buffer.from(decrypted, 'utf8').toString('base64') };
-    }
+  async _restoreSnapshot(id, prefetchedManifestPromise = null) {
+    const manifest = await (prefetchedManifestPromise ?? this._decryptSnapshot(id));
     writeSessionBundle(manifest, this._riotClientDir());
   }
 

@@ -10,7 +10,13 @@ process.env.LCA_CONFIG_DIR = configDir;
 
 // AccountManager loads the account store in its constructor, so install the isolated config path
 // before importing the module. This prevents these unit tests from reading the user's live accounts.
-const { AccountManager, identityMatchesAccount, probeSignedIn } = await import('../src/core/accountManager.js');
+const {
+  AccountManager,
+  identityMatchesAccount,
+  isLeagueAlreadyLaunchedError,
+  isTransientLeagueLaunchError,
+  probeSignedIn
+} = await import('../src/core/accountManager.js');
 
 test('account matching prefers immutable identity and handles renamed and legacy accounts', () => {
   const identity = { puuid: 'one', username: 'login', gameName: 'Renamed', riotId: 'Renamed#EUW' };
@@ -79,4 +85,57 @@ test('an authorized probe still wins before the no-session early return', async 
   });
 
   assert.equal(result, true);
+});
+
+test('launch readiness finishes immediately once Riot reports EULA accepted', async () => {
+  let eulaChecks = 0;
+  const manager = new AccountManager({
+    lcuClient: { leaguePath: path.join(configDir, 'no-league-here') },
+    riotClient: {
+      getEulaAgreement: async () => {
+        eulaChecks += 1;
+        return eulaChecks >= 2 ? { acceptance: 'Accepted' } : { acceptance: 'WaitingForAcceptance' };
+      }
+    },
+    log: () => {}
+  });
+  const start = Date.now();
+  await manager._waitForLaunchReady(null, 4_000);
+  const elapsed = Date.now() - start;
+  assert.equal(eulaChecks, 2);
+  assert.ok(elapsed < 1_500, `expected fast EULA exit, took ${elapsed}ms`);
+});
+
+test('launchLeague API retries transient 464 errors and treats 423 already_launched as accepted', async () => {
+  assert.equal(isLeagueAlreadyLaunchedError(new Error('failed with 423: already_launched')), true);
+  assert.equal(isTransientLeagueLaunchError(new Error('failed with 464: eula_not_accepted')), true);
+
+  let calls = 0;
+  const manager = new AccountManager({
+    lcuClient: { leaguePath: path.join(configDir, 'no-league-here') },
+    riotClient: {
+      launchLeague: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error('POST /product-launcher/... failed with 464: eula_not_accepted');
+        throw new Error('POST /product-launcher/... failed with 423: already_launched');
+      }
+    },
+    log: () => {}
+  });
+  const result = await manager._requestLeagueLaunchApi(1);
+  assert.equal(calls, 2);
+  assert.equal(result.accepted, true);
+});
+
+test('outgoing snapshot detection only selects a matching different account', () => {
+  const manager = new AccountManager({ log: () => {} });
+  manager.accounts = [
+    { id: 'acc-a', label: 'Account A', lastSummonerName: 'PlayerA#EUW' },
+    { id: 'acc-b', label: 'Account B', lastSummonerName: 'PlayerB#EUW' }
+  ];
+  assert.equal(manager._findOutgoingAccountToSnapshot('acc-a', 'acc-b', 'PlayerA#EUW')?.id, 'acc-a');
+  assert.equal(manager._findOutgoingAccountToSnapshot('acc-a', 'acc-a', 'PlayerA#EUW'), null);
+  assert.equal(manager._findOutgoingAccountToSnapshot(null, 'acc-b', 'PlayerA#EUW'), null);
+  assert.equal(manager._findOutgoingAccountToSnapshot('acc-a', 'acc-b', null), null);
+  assert.equal(manager._findOutgoingAccountToSnapshot('acc-a', 'acc-b', 'Other#EUW'), null);
 });

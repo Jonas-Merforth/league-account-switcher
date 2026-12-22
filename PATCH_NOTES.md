@@ -4,7 +4,7 @@ Short, easy-readable notes for each release, with a quick overview followed by d
 
 ## Unreleased
 
-**Overview:** Introduces the new Live Stats tab (with personal damage breakdowns, a live fight timer that follows Death Recap, damage taken, live Team damage, Takedowns, Healing & shields with anti-heal and Serpent's Fang insights, penetration and damage item comparisons, live lane-by-lane Gold tracking, a Team ranking card with damage per kill, an item advice strip, collapsible cards, Always-on tracking, and saved match history), friend match score previews updated for League patch 26.24, Auto Lock-In, parallel friend fetching, automatic League hotfix support, and a rewritten Help guide.
+**Overview:** Speeds up account switching until League launches, introduces the new Live Stats tab (with personal damage breakdowns, a live fight timer that follows Death Recap, damage taken, live Team damage, Takedowns, Healing & shields with anti-heal and Serpent's Fang insights, penetration and damage item comparisons, live lane-by-lane Gold tracking, a Team ranking card with damage per kill, an item advice strip, collapsible cards, Always-on tracking, and saved match history), friend match score previews updated for League patch 26.24, Auto Lock-In, parallel friend fetching, automatic League hotfix support, and a rewritten Help guide.
 
 **Detailed Patch Notes:**
 - The live fight timer now matches League’s Death Recap to within a second in about 4 out of 5 ARAM deaths, up from 2 in 5. We found out why it was off: Death Recap also starts counting when you or an enemy uses an ultimate or summoner spell shortly before the first hit.
@@ -13,6 +13,7 @@ Short, easy-readable notes for each release, with a quick overview followed by d
 - The damage breakdown under All targets now shows for nearly every finished game, including ones you already played. It used to disappear whenever League’s total differed slightly.
 - Finished games word their advice as a look back instead of telling you what to buy.
 - Fixed finished ARAM games comparing gold between made-up lane opponents. Lane lead is now hidden in modes without lanes.
+- Account switching is now several seconds faster from clicking Switch to League launching, whether nothing is open, only the Riot Client is open, or League is already running.
 - New Team ranking card at the bottom of Live Stats: see how you compare with your teammates on damage per gold, damage per kill, damage dealt per damage taken, kill participation, KDA, lane lead, damage tanked per death, and healing + shielding for teammates. Every tab shows your current place, so one glance tells you where you stand. Tied players share a place, and Lane lead only appears in modes with lanes.
 - Open item advice (anti-heal, Serpent’s Fang, penetration) now also shows in one strip at the top of Live Stats. Click a line to jump to its card (Serpent’s Fang opens the Shields view).
 - The Healing card now shows the healing each champion receives, split into self-healing and healing from teammates. An enchanter no longer looks like the anti-heal target; the carry they keep alive does.

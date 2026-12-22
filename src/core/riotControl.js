@@ -11,21 +11,34 @@ function toPowerShellArray(values) {
   return `@(${values.map((value) => `'${String(value).replace(/'/g, "''")}'`).join(', ')})`;
 }
 
-function buildKillScript(images) {
+export function buildKillScript(images) {
+  const names = images.map((img) => String(img).replace(/\.exe$/i, ''));
   return `
 $ErrorActionPreference = 'SilentlyContinue'
-$images = ${toPowerShellArray(images)}
-foreach ($img in $images) { taskkill /F /IM $img 2>$null | Out-Null }
+$names = ${toPowerShellArray(names)}
 $deadline = (Get-Date).AddSeconds(10)
-do {
-  $alive = $false
-  foreach ($img in $images) {
-    $name = [System.IO.Path]::GetFileNameWithoutExtension($img)
-    if (Get-Process -Name $name -ErrorAction SilentlyContinue) { $alive = $true; break }
+$attempt = 0
+while ($true) {
+  $procs = @(Get-Process -Name $names -ErrorAction SilentlyContinue)
+  if ($procs.Count -eq 0) { break }
+  $attempt += 1
+  foreach ($name in $names) {
+    foreach ($proc in @($procs | Where-Object { $_.ProcessName -ieq $name })) {
+      $killed = $false
+      if ($attempt -eq 1) {
+        try {
+          $proc.Kill()
+          $killed = $true
+        } catch {}
+      }
+      if (-not $killed) {
+        taskkill /F /PID $proc.Id 2>$null | Out-Null
+      }
+    }
   }
-  if (-not $alive) { break }
-  Start-Sleep -Milliseconds 250
-} while ((Get-Date) -lt $deadline)
+  if ((Get-Date) -ge $deadline) { break }
+  Start-Sleep -Milliseconds 50
+}
 Write-Output 'killed'
 `;
 }

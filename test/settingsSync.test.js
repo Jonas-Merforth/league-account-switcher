@@ -180,3 +180,28 @@ test('cancelling a delayed capture during its save prevents it replacing the bas
   }), /cancelled/);
   assert.equal(getBaselineMeta().account, 'Keep');
 });
+
+test('applyBaselineToClient skips redundant patches and save when live client and disk already match', async () => {
+  captureBaseline(leaguePath);
+  applyBaseline(leaguePath);
+  const lcu = client();
+  lcu.resources['game-settings'] = { HUD: { ShowSpellCosts: true, Scale: 0.75 } };
+  lcu.resources['input-settings'] = { GameEvents: { evtCastSpell1: '[q]' } };
+  await applyBaselineToClient(lcu, leaguePath);
+  assert.equal(lcu.calls.some(([method]) => method === 'patch'), false);
+  assert.equal(lcu.calls.some(([method]) => method === 'post'), false);
+  fs.writeFileSync(path.join(config, 'game.cfg'), 'still unlocked');
+});
+
+test('applyBaselineToClient still saves when API matches but disk config differs from baseline', async () => {
+  captureBaseline(leaguePath);
+  applyBaseline(leaguePath);
+  unlockConfig(leaguePath);
+  fs.writeFileSync(path.join(config, 'game.cfg'), '[HUD]\nShowSpellCosts=0');
+  const lcu = client();
+  lcu.resources['game-settings'] = { HUD: { ShowSpellCosts: true, Scale: 0.75 } };
+  lcu.resources['input-settings'] = { GameEvents: { evtCastSpell1: '[q]' } };
+  await applyBaselineToClient(lcu, leaguePath);
+  assert.equal(lcu.calls.some(([method]) => method === 'patch'), false);
+  assert.equal(lcu.calls.at(-1)[1], '/lol-game-settings/v1/save');
+});

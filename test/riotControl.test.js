@@ -4,8 +4,10 @@ import {
   LOGIN_FIELD_RATIOS,
   backgroundStageFromDiagnostics,
   buildBackgroundPrefillScript,
+  buildKillScript,
   buildPrefillScript
 } from '../src/core/riotControl.js';
+import { RIOT_PROCESS_IMAGES } from '../src/core/constants.js';
 
 test('buildPrefillScript refocuses the Riot login window during typing', () => {
   const script = buildPrefillScript(LOGIN_FIELD_RATIOS);
@@ -119,4 +121,14 @@ test('partial background diagnostics preserve only completed credential stages',
   assert.equal(backgroundStageFromDiagnostics('background phase username-type: +1ms (t=3ms)'), 'username-complete');
   assert.equal(backgroundStageFromDiagnostics('background phase password-type: +1ms (t=4ms)'), 'password-complete');
   assert.equal(backgroundStageFromDiagnostics('background phase submit: +1ms (t=5ms)'), 'submitted');
+});
+
+test('buildKillScript terminates matching processes in child-before-service order with taskkill fallback', () => {
+  const script = buildKillScript(RIOT_PROCESS_IMAGES);
+  assert.match(script, /Get-Process -Name \$names/);
+  assert.match(script, /\$proc\.Kill\(\)/);
+  assert.match(script, /taskkill \/F \/PID \$proc\.Id/);
+  assert.match(script, /Start-Sleep -Milliseconds 50/);
+  assert.ok(script.indexOf("'LeagueClient'") < script.indexOf("'RiotClientServices'"));
+  assert.ok(script.indexOf("'Riot Client'") < script.indexOf("'RiotClientServices'"));
 });

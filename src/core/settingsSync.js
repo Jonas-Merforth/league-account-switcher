@@ -181,7 +181,7 @@ export async function captureLiveBaseline(lcu, leaguePath, { assertCurrent = () 
 // A lockfile is not evidence that settings have downloaded. Wait for readiness, update
 // both the client's in-memory and server-backed values, verify, and always unlock on exit.
 export async function applyBaselineToClient(lcu, leaguePath, {
-  assertCurrent = () => {}, waitFor = wait, attempts = 60
+  assertCurrent = () => {}, waitFor = wait, attempts = 200, pollIntervalMs = 150
 } = {}) {
   try {
     const persisted = persistedSettings(readBaseline().files);
@@ -193,13 +193,14 @@ export async function applyBaselineToClient(lcu, leaguePath, {
         return false;
       });
       if (ready === true) break;
-      await waitFor(500);
+      await waitFor(pollIntervalMs);
     }
     if (ready !== true) throw new Error('League did not finish loading account settings; the shared baseline is preserved.');
     const phase = await lcu.get('/lol-gameflow/v1/gameflow-phase');
     if (typeof phase !== 'string' || IN_GAME_PHASES.has(phase)) throw new Error('Settings cannot be applied during a game.');
     assertCurrent();
     unlockConfig(leaguePath);
+    let anyPatched = false;
     for (const [resource, fileName] of [['game-settings', 'Game.cfg'], ['input-settings', 'Input.ini']]) {
       const endpoint = '/lol-game-settings/v1/' + resource;
       const current = await lcu.get(endpoint);
@@ -207,6 +208,7 @@ export async function applyBaselineToClient(lcu, leaguePath, {
       const patch = settingsPatch(persisted, fileName, current);
       assertCurrent();
       if (!Object.keys(patch).length) continue;
+      let voicePatched = false;
       if (resource === 'input-settings') {
         // Voice owns these bindings too and otherwise immediately restores its account-specific
         // keys, removing any conflicting game binding (for example character menu on C).
@@ -215,19 +217,27 @@ export async function applyBaselineToClient(lcu, leaguePath, {
         const voicePatch = {};
         for (const [gameKey, voiceKey] of [['evtPushToTalk', 'pushToTalkKey'], ['evtPushToTalkTeam', 'pushToTalkTeamKey']]) {
           const value = patch.GameEvents?.[gameKey];
-          if (typeof value === 'string' && typeof voice?.data?.[voiceKey] === 'string') voicePatch[voiceKey] = value;
+          if (typeof value === 'string' && typeof voice?.data?.[voiceKey] === 'string' && voice.data[voiceKey] !== value) {
+            voicePatch[voiceKey] = value;
+          }
         }
         if (Object.keys(voicePatch).length) {
           assertCurrent();
           await lcu.patch(voiceEndpoint, { schemaVersion: voice.schemaVersion, data: voicePatch });
+          voicePatched = true;
+          anyPatched = true;
         }
       }
+      if (!voicePatched && patchMatches(patch, current)) continue;
       await lcu.patch('/lol-settings/v2/account/GamePreferences/' + resource, { schemaVersion: 1, data: patch });
+      anyPatched = true;
       const actual = await lcu.get(endpoint);
       if (!patchMatches(patch, actual)) throw new Error('League did not accept all shared ' + resource + '.');
     }
     assertCurrent();
-    await lcu.post('/lol-game-settings/v1/save');
+    if (anyPatched || !baselineMatchesLive(leaguePath)) {
+      await lcu.post('/lol-game-settings/v1/save');
+    }
     return true;
   } finally {
     unlockConfig(leaguePath);

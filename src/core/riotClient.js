@@ -58,7 +58,7 @@ export class RiotClientApi {
     }
   }
 
-  async request(method, endpoint, body) {
+  async request(method, endpoint, body, { timeoutMs = 5000 } = {}) {
     const credentials = this.getCredentials();
     const auth = Buffer.from(`riot:${credentials.password}`).toString('base64');
     const payload = body === undefined ? undefined : JSON.stringify(body);
@@ -69,7 +69,7 @@ export class RiotClientApi {
       path: endpoint,
       method,
       rejectUnauthorized: false,
-      timeout: 5000,
+      timeout: timeoutMs,
       headers: {
         Authorization: `Basic ${auth}`,
         Accept: 'application/json'
@@ -148,9 +148,15 @@ export class RiotClientApi {
   }
 
   // Tell the signed-in Riot Client to launch League. More deterministic than re-running the CLI with
-  // --launch-product (no process race), and it returns once the launch is accepted.
-  launchLeague() {
-    return this.request('POST', '/product-launcher/v1/products/league_of_legends/patchlines/live');
+  // --launch-product (no process race), and it returns once the launch is accepted. This endpoint
+  // frequently takes 5-8s while Riot checks patch/product state, so allow a longer socket timeout.
+  launchLeague({ timeoutMs = 20_000 } = {}) {
+    return this.request('POST', '/product-launcher/v1/products/league_of_legends/patchlines/live', undefined, { timeoutMs });
+  }
+
+  // Returns Riot's current EULA agreement state (e.g. { acceptance: 'Accepted' }) once loaded.
+  getEulaAgreement() {
+    return this.request('GET', '/eula/v1/agreement');
   }
 
   // Use a fresh-password API only when Riot explicitly declares this form challenge-free.
