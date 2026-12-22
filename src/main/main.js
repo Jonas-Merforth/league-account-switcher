@@ -134,8 +134,9 @@ const optimizerServer = new OptimizerServer({
   builds: new BuildDataService({ cache: optimizerCache, log }),
   staticData: new StaticData({ cache: optimizerCache }),
   readGame: readLiveGame,
-  readTracked: () => (settings.liveClientFeatures ? damageRecorder.optimizerSnapshot() : null),
-  readTrend: () => damageRecorder.gameLog?.points,
+  // A finished recording says nothing about a game that is not tracked.
+  readTracked: () => (settings.liveClientFeatures && !damageRecorder.finalized ? damageRecorder.optimizerSnapshot() : null),
+  readTrend: () => (damageRecorder.finalized ? [] : damageRecorder.gameLog?.points),
   games: {
     list: () => damageRecorder.history.list(),
     has: (id) => damageRecorder.gameLogs.has(id),

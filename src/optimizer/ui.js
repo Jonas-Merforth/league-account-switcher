@@ -71,6 +71,9 @@ export function redraw(node, data, build) {
   const key = JSON.stringify(data);
   if (drawn.get(node) === key) return false;
   drawn.set(node, key);
+  // Focus stays on the same thing when the list around it is rebuilt.
+  const focused = node.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   node.replaceChildren(...[].concat(build()).filter(Boolean));
+  if (focused) node.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   return true;
 }

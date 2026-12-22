@@ -5,6 +5,7 @@ import {
 } from './buildSources.js';
 
 export const BUILD_FRESH_MS = 6 * 60 * 60 * 1000;
+export const BUILD_RETRY_MS = 2 * 60 * 1000;
 // Below this a new patch (or a rare pick) is too thin to trust, so the last
 // 30 days are used instead.
 export const BUILD_MIN_GAMES = 500;
@@ -37,6 +38,7 @@ export class BuildDataService {
     this.memory = new Map();
     this.pending = new Map();
     this.uggPatch = null;
+    this.failed = new Map();
   }
 
   async get(input) {
@@ -47,10 +49,17 @@ export class BuildDataService {
       this.memory.set(name, saved);
       return saved;
     }
+    // Sites that just failed are left alone for a moment.
+    if (this.now() - (this.failed.get(name) ?? -Infinity) < BUILD_RETRY_MS) return this.withoutSites(saved);
     if (!this.pending.has(name)) {
       this.pending.set(name, this.load(request, saved).finally(() => this.pending.delete(name)));
     }
     return this.pending.get(name);
+  }
+
+  withoutSites(saved) {
+    if (saved?.fetchedAt) return { ...saved, stale: true, notice: 'The stat sites could not be reached. Showing the last saved numbers.' };
+    throw new Error('Build data is unavailable right now. Lolalytics and U.GG could not be reached.');
   }
 
   async load(request, saved) {
@@ -68,10 +77,8 @@ export class BuildDataService {
         this.log(`Item optimizer: ${label} build data failed (${error.message}).`, 'warn');
       }
     }
-    if (saved?.fetchedAt) {
-      return { ...saved, stale: true, notice: 'The stat sites could not be reached. Showing the last saved numbers.' };
-    }
-    throw new Error('Build data is unavailable right now. Lolalytics and U.GG could not be reached.');
+    this.failed.set(name, this.now());
+    return this.withoutSites(saved);
   }
 
   // Builds against one lane opponent, or null. They are an extra: a missing

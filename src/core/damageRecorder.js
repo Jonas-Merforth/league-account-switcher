@@ -341,7 +341,7 @@ export class DamageRecorder {
       this.pollLive();
       this.pollTeam();
       // For the item optimizer. Nothing else depends on it.
-      try { this.gameLog?.sample(data, () => this.optimizerSnapshot()); } catch { this.gameLog = null; }
+      try { this.gameLog?.sample({ ...data, allPlayers: this.live.rosterView(data.allPlayers) }, () => this.optimizerSnapshot()); } catch { this.gameLog = null; }
     } catch (error) { this.error = error.message; this.stop(); }
     finally { this.pending = false; }
   }

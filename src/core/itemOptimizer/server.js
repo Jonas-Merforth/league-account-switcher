@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { StableRoster } from '../stableRoster.js';
 import { DEFAULT_TIER, LANE_LABELS, laneFromPosition, selectCandidates, TIERS } from './buildSources.js';
 import { analyzeState, PickHold } from './analysis.js';
 import { restoreGame } from './gameLog.js';
@@ -15,6 +16,11 @@ const ANALYSIS_TTL_MS = 2000;
 const PAGE_SCRIPTS = ['optimizer.js', 'ui.js', 'live.js', 'builds.js', 'games.js', 'chart.js', 'sandbox.js', 'alerts.js'];
 const MAX_REVIEWS = 12;
 const GAME_LIST_TTL_MS = 60_000;
+// A review without the result or without the stat site is tried again.
+const REVIEW_RETRY_MS = 60_000;
+// League can miss a single look. That is not the end of the game.
+const DROPOUT_MS = 10_000;
+const MAX_HOLDS = 8;
 const PAGE_FILES = Object.freeze({
   '/': ['index.html', 'text/html; charset=utf-8'],
   ...Object.fromEntries(PAGE_SCRIPTS.map((name) => [`/${name}`, [name, 'text/javascript; charset=utf-8']])),
@@ -47,7 +53,9 @@ export class OptimizerServer {
     this.starting = null;
     this.url = null;
     this.live = { at: 0, request: null, data: null };
-    this.hold = new PickHold();
+    // One per rank bracket and role, so two tabs do not disturb each other.
+    this.holds = new Map();
+    this.roster = { time: -Infinity, names: new StableRoster() };
     this.squads = new SquadBuilds(builds);
     // The last look at the running game, and at reviewed ones, for the sandbox.
     this.contexts = new Map();
@@ -155,13 +163,32 @@ export class OptimizerServer {
     const now = Date.now();
     if (!this.live.request && now - this.live.at >= LIVE_TTL_MS) {
       this.live.request = Promise.all([this.readGame(), this.staticData.get().catch(() => null)])
-        .then(([game, data]) => ({ game, state: summarizeLiveGame(game, data?.champions) }))
-        .catch(() => ({ game: null, state: { inGame: false } }))
-        .then(({ game, state }) => { this.live.data = state; this.live.game = game; this.live.at = Date.now(); })
+        .then(([game, data]) => {
+          const steady = this.steadyNames(game);
+          return { game: steady, state: summarizeLiveGame(steady, data?.champions), seen: Date.now() };
+        })
+        .catch(() => (this.live.data?.inGame && Date.now() - this.live.seen < DROPOUT_MS ? { game: this.live.game, state: this.live.data, seen: this.live.seen }
+          : { game: null, state: { inGame: false }, seen: 0 }))
+        .then(({ game, state, seen }) => { Object.assign(this.live, { data: state, game, seen, at: Date.now() }); })
         .finally(() => { this.live.request = null; });
     }
     if (this.live.request) await this.live.request;
     return this.live.data;
+  }
+
+  // Viego, Neeko and Gnar keep their own name while they are transformed.
+  steadyNames(game) {
+    const time = game?.gameData?.gameTime;
+    if (!Array.isArray(game?.allPlayers) || !Number.isFinite(time)) return game;
+    if (time < this.roster.time) this.roster.names = new StableRoster();
+    this.roster.time = time;
+    return { ...game, allPlayers: this.roster.names.apply(game.allPlayers, time) };
+  }
+
+  holdFor(key) {
+    if (!this.holds.has(key)) this.holds.set(key, new PickHold());
+    while (this.holds.size > MAX_HOLDS) this.holds.delete(this.holds.keys().next().value);
+    return this.holds.get(key);
   }
 
   // Several tabs asking at once share one calculation.
@@ -202,7 +229,7 @@ export class OptimizerServer {
       vsChampionId: opponent.championId, vsAlias: opponent.alias, lane: me.lane, vsLane: opponent.lane, tier })
       .catch(() => null) : null;
     const squad = (player) => this.squads.get(player, { mode: state.mode, tier });
-    const result = analyzeState({ state, game, tracked, data, build, matchup, opponent, hold: this.hold, squad });
+    const result = analyzeState({ state, game, tracked, data, build, matchup, opponent, hold: this.holdFor(`${lane || ''}|${tier}`), squad });
     if (!result) return { inGame: true, ready: false };
     this.contexts.set('live', result.context);
     return { inGame: true, ready: true, gameTime: state.gameTime, champion: { id: me.championId, name: me.name }, trend: this.trend(), ...result.view };
@@ -253,13 +280,17 @@ export class OptimizerServer {
     if (!game) throw new RequestError(404, 'This game is not saved here.');
     const data = await this.staticData.get();
     const key = `${id}|${data.effectsLoaded}|${params.get('tier') || ''}`;
-    if (!this.reviews.has(key)) {
-      const result = this.reviewOf(game, data, params.get('tier') || DEFAULT_TIER);
-      this.reviews.set(key, result);
-      result.catch(() => this.reviews.delete(key));
-      while (this.reviews.size > MAX_REVIEWS) this.reviews.delete(this.reviews.keys().next().value);
+    const saved = this.reviews.get(key);
+    if (saved && Date.now() < saved.until) return saved.result;
+    const entry = { id, until: Infinity, result: this.reviewOf(game, data, params.get('tier') || DEFAULT_TIER) };
+    this.reviews.set(key, entry);
+    entry.result.then(({ complete }) => { if (!complete) entry.until = Date.now() + REVIEW_RETRY_MS; }, () => this.reviews.delete(key));
+    while (this.reviews.size > MAX_REVIEWS) {
+      const [oldest, { id: gone }] = this.reviews.entries().next().value;
+      this.reviews.delete(oldest);
+      if (![...this.reviews.values()].some((other) => other.id === gone)) this.contexts.delete(gone);
     }
-    return this.reviews.get(key);
+    return entry.result;
   }
 
   async reviewOf(game, data, tier) {
@@ -285,7 +316,7 @@ export class OptimizerServer {
       modeLabel: state?.modeLabel ?? (mode === 'aram' ? 'ARAM' : 'Summoner\u2019s Rift'), lane,
       win: mine ? mine.win : null, duration: log?.result?.duration ?? log?.end?.time ?? summary?.gameTime ?? null,
       names: Object.fromEntries((review.trips || []).flatMap((trip) => trip.bought).map((item) => [item, data.items[item]?.name ?? `Item ${item}`])),
-      points: log?.points ?? [], rough: false, sandbox: context ? context.me.owned.filter((item) => data.items[item] && !data.items[item].minor) : null, ...review };
+      points: log?.points ?? [], complete: !!build && (!log || !!log.result), rough: false, sandbox: context ? context.me.owned.filter((item) => data.items[item] && !data.items[item].minor) : null, ...review };
   }
 
   async build(params) {

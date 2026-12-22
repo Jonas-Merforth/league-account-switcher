@@ -146,6 +146,34 @@ export function matchResult(match, { championNames } = {}) {
   };
 }
 
+// Two running totals of the same shape added up, party by party.
+function addTotals(later, earlier) {
+  if (typeof earlier === 'number') return (typeof later === 'number' ? later : 0) + earlier;
+  if (Array.isArray(earlier)) {
+    const rest = [...earlier];
+    const joined = (later || []).map((party) => {
+      const at = rest.findIndex((entry) => entry.name === party.name);
+      return at < 0 ? party : addTotals(party, rest.splice(at, 1)[0]);
+    });
+    return [...joined, ...rest];
+  }
+  if (!earlier || typeof earlier !== 'object') return later ?? earlier;
+  return Object.fromEntries([...new Set([...Object.keys(later || {}), ...Object.keys(earlier)])].map((key) => [key, addTotals(later?.[key], earlier[key])]));
+}
+
+// After a reconnect the tracker counts from zero. Later parts of a game get
+// what the earlier ones had, so the totals keep growing.
+function continueFrom(part, earlier) {
+  const total = earlier?.tracked?.profile?.game;
+  if (!total) return part;
+  const carry = (moment) => (moment?.tracked?.profile ? { ...moment, tracked: { ...moment.tracked,
+    profile: { ...moment.tracked.profile, game: addTotals(moment.tracked.profile.game, total), deaths: [...(earlier.tracked.profile.deaths || []), ...(moment.tracked.profile.deaths || [])] } } } : moment);
+  const dealt = schoolTotals(total.outgoing, ['attack', 'ability', 'other']);
+  const taken = schoolTotals(total.incoming, ['attack', 'other']);
+  return { ...part, visits: part.visits.map(carry), end: carry(part.end),
+    points: part.points.map((point) => ({ ...point, dealt: point.dealt.map((value, index) => value + dealt[index]), taken: point.taken.map((value, index) => value + taken[index]) })) };
+}
+
 // The saved logs next to the recordings. A game with a reconnect has several.
 export class GameLogStore {
   constructor(directory) { this.directory = directory; }
@@ -172,6 +200,7 @@ export class GameLogStore {
   readGame(ids) {
     const parts = ids.map((id) => this.read(id)).filter(Boolean).sort((a, b) => (a.points[0]?.t ?? 0) - (b.points[0]?.t ?? 0));
     if (!parts.length) return null;
+    for (let index = 1; index < parts.length; index++) parts[index] = continueFrom(parts[index], parts[index - 1].end);
     return { ...parts[0], result: parts.find((part) => part.result)?.result ?? null, points: parts.flatMap((part) => part.points),
       visits: parts.flatMap((part) => part.visits), end: parts.at(-1).end };
   }

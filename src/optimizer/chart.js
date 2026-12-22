@@ -123,7 +123,11 @@ function perMinute(points, key, school) {
 export function trendCharts(points, marks = []) {
   if (!points || points.length < 5) return [];
   const times = points.map((point) => point.t);
-  const average = (at) => points.map((point) => (point.enemies.length ? point.enemies.reduce((sum, enemy) => sum + enemy[at], 0) / point.enemies.length : null));
+  const average = (at) => points.map((point) => {
+    // Enemies that were not seen yet have no number.
+    const known = point.enemies.map((enemy) => enemy[at]).filter((value) => Number.isFinite(value));
+    return known.length ? known.reduce((sum, value) => sum + value, 0) / known.length : null;
+  });
   return [
     lineChart({ title: 'Damage you take', note: 'per minute', times, marks, series: [
       { name: 'Physical', tone: 'physical', values: perMinute(points, 'taken', 0) }, { name: 'Magic', tone: 'magic', values: perMinute(points, 'taken', 1) }] }),

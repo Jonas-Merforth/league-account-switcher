@@ -11,7 +11,7 @@ const NOUNS = { offense: 'damage', defense: 'time alive', support: 'healing and 
 // One sandbox in `root`. `update({ owned, mode, plan })` tells it about the
 // real build; it follows that until the player changes something.
 export function createSandbox(root, { game = null } = {}) {
-  const state = { items: [], owned: [], plan: null, mode: 'aram', touched: false, kind: 'all', search: '', open: false, loadId: 0, result: null };
+  const state = { items: [], owned: [], plan: null, mode: 'aram', touched: false, kind: 'all', search: '', open: false, details: false, loadId: 0, result: null };
   const slots = el('div', { class: 'sand-slots' });
   const outcome = el('div', { class: 'sand-result', 'aria-live': 'polite' });
   const search = el('input', { type: 'search', placeholder: 'Search items', 'aria-label': 'Search items', on: { input: () => { state.search = search.value.trim().toLowerCase(); drawPicker(); } } });
@@ -76,7 +76,7 @@ export function createSandbox(root, { game = null } = {}) {
       result.clashes.length > 0 && el('p', { class: 'sand-warn', text: `League does not allow ${result.clashes.join(', or ')}.` }),
       changed.length > 0 && el('ul', { class: 'sand-stats' }, changed.map(([key, label, unit = '']) => el('li', {}, [el('span', { text: label }),
         el('b', { text: `${number.format(result.before[key])}${unit} \u2192 ${number.format(result.after[key])}${unit}` })]))),
-      result.offense?.targets?.length > 0 && el('details', {}, [el('summary', { text: 'Damage against each enemy' }), el('ul', { class: 'targets' },
+      result.offense?.targets?.length > 0 && el('details', { open: state.details, on: { toggle: (event) => { state.details = event.target.open; } } }, [el('summary', { text: 'Damage against each enemy' }), el('ul', { class: 'targets' },
         result.offense.targets.map((target) => el('li', {}, [el('span', { text: target.name }), el('b', { text: whole(target.gain) })])))]),
       result.partial.length > 0 && el('p', { class: 'sub', text: `\u2248 Not everything is counted for ${result.partial.join(', ')}.` })
     ].filter(Boolean));

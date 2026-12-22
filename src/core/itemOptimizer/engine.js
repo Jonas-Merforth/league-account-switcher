@@ -51,6 +51,9 @@ const HEAL_POWER_SHARE = 0.5;
 const SCHOOLS = ['physical', 'magic', 'true'];
 const DEFAULT_CRIT_DAMAGE = 1.75;
 const PROC_WINDOWS = [6, 10, 15, 30, 60];
+// Effects that show up as damage of their own.
+const PROC_KINDS = ['healthBurn', 'abilityBurn', 'currentHealthOnHit', 'onHit', 'nthAttack', 'maxHealthOnHit', 'spellblade', 'cooldownProc', 'maxHealthProc',
+  'ultimateProc', 'aura', 'drain', 'thorns'];
 
 // An ability's damage is base + ratio × stat. These are the typical base per
 // point of ratio at a level, so stat / (K + stat) is the share that scales.
@@ -116,7 +119,7 @@ function project(context, { add = [], remove = [] }, { stats: useStats = true, p
   const stats = {};
   const pen = { physical: { ...me.pen.physical }, magic: { ...me.pen.magic } };
   const gained = [];
-  const lost = [];
+  let lost = [];
   let owned = [...me.owned];
   let cost = 0;
   let refund = 0;
@@ -133,10 +136,12 @@ function project(context, { add = [], remove = [] }, { stats: useStats = true, p
         pen[school].flat -= item.stats[flatKey] || 0;
       }
     }
-    if (useEffects) lost.push(...item.effects);
+    if (useEffects) lost.push(...item.effects.map((effect) => ({ ...effect, from: item.id })));
   }
   // With nothing sold, the context already knows which effects are taken.
   const uniques = new Set(remove.length ? owned.flatMap((id) => (known.get(id)?.effects || []).map((effect) => effect.unique).filter(Boolean)) : me.uniques);
+  // Another owned item still does the same.
+  lost = lost.filter((effect) => !effect.unique || !uniques.has(effect.unique));
   for (const item of add) {
     const bought = purchase(item, owned, context.items);
     owned = [...bought.kept, item.id];
@@ -259,7 +264,14 @@ function dealtWith(next, context) {
   const attackAmp = amp('attack') * (1 + next.sum('attackCopies', (effect) => effect.share)) *
     (1 + next.sum('cleave', (effect) => rangedOr(effect, 'melee', 'ranged') * effect.reach));
   const abilityAmp = amp('ability');
+  // What sold items really dealt, where the tracker labelled it. It is part of
+  // the damage that is neither an attack nor an ability.
+  const labelled = (effect) => context.itemDamage?.[effect.from] > 0;
+  const soldItems = new Set(PROC_KINDS.flatMap((kind) => next.without(kind)).filter(labelled).map((effect) => effect.from));
+  const otherNow = context.outgoing.reduce((sum, target) => sum + SCHOOLS.reduce((all, school) => all + hits(target, 'other', school, now(context, target, school)), 0), 0);
+  const soldShare = otherNow > 0 ? Math.min(1, [...soldItems].reduce((sum, id) => sum + context.itemDamage[id], 0) / otherNow) : 0;
   let total = 0;
+  let otherLeft = 0;
   const targets = [];
   for (const target of context.outgoing) {
     const after = { true: 1 };
@@ -271,20 +283,24 @@ function dealtWith(next, context) {
     const slayer = (list) => list.reduce((product, effect) => product * (1 + giantSlayerBonus(target.bonusHealth, effect.max, effect.maxHealth)), 1);
     const everything = all * slayer(next.of('giantSlayer')) / slayer(next.without('giantSlayer'));
     let amount = 0;
+    let other = 0;
     for (const school of SCHOOLS) {
       const today = now(context, target, school);
       const scale = ratio[school] * schoolAmp[school] * everything;
       amount += hits(target, 'attack', school, today) * scale * attackGain * attackAmp;
       amount += hits(target, 'ability', school, today) * scale * abilityGain[school] * hasteGain * abilityAmp;
-      amount += hits(target, 'other', school, today) * scale;
+      other += hits(target, 'other', school, today) * scale;
     }
-    // Extra hits the effects add. For an item that is sold, the same estimate
-    // is taken out again.
+    // Extra hits the effects add. For a sold item the tracked damage goes, and
+    // without a label the same estimate, but never more than there was.
+    let gone = soldShare * other;
     const onHits = target.attackHits * ON_HIT_RATE * (next.owned.includes(GUINSOO) ? GUINSOO_RATE : 1);
     const flat = (effect) => (effect.base || 0) + (effect.apRatio || 0) * next.ap + (effect.adRatio || 0) * next.ad +
       (effect.baseAdRatio || 0) * next.baseAd + (effect.maxHealthRatio || 0) * next.hp;
     const extra = (kind, value) => {
-      amount += next.sum(kind, (effect) => value(effect) * after[effect.school] * everything);
+      const worth = (effect) => value(effect) * after[effect.school] * everything;
+      for (const effect of next.of(kind)) amount += worth(effect);
+      for (const effect of next.without(kind)) if (!labelled(effect)) gone += worth(effect);
     };
     extra('healthBurn', (effect) => target.burnSeconds * BURN_EFFICIENCY * effect.perSecond * target.maxHealth);
     extra('abilityBurn', (effect) => target.burnSeconds * BURN_EFFICIENCY * flat(effect));
@@ -296,7 +312,9 @@ function dealtWith(next, context) {
     extra('cooldownProc', (effect) => procs(target, effect.cooldown) * flat(effect) * rangedMod(effect));
     extra('maxHealthProc', (effect) => procs(target, effect.cooldown) * effect.percent * target.maxHealth * rangedMod(effect));
     extra('ultimateProc', (effect) => (target.ultimates || 0) * flat(effect));
-    amount = Math.max(0, amount);
+    const kept = Math.max(0, other - gone);
+    amount = Math.max(0, amount + kept);
+    otherLeft += kept;
     targets.push({ name: target.name, amount });
     total += amount;
   }
@@ -305,11 +323,16 @@ function dealtWith(next, context) {
   const average = (school) => (context.outgoingTotal > 0 ? context.outgoing.reduce((sum, target) =>
     sum + multiplier(resistOf(target, school), next.pen[school]), 0) / Math.max(1, context.outgoing.length) : 1);
   const attacksTaken = context.incoming.reduce((sum, attacker) => sum + attacker.attackHits, 0);
-  const around = next.sum('aura', (effect) => context.fightSeconds * effect.uptime * (effect.base + effect.bonusHealthRatio * next.bonusHp)) +
-    next.sum('drain', (effect) => context.fightSeconds * 1.7 / effect.cooldown * effect.bonusHealthRatio * next.bonusHp) +
-    next.sum('thorns', (effect) => attacksTaken * (effect.base + effect.bonusArmorRatio * next.bonusArmor));
+  const reach = { aura: (effect) => context.fightSeconds * effect.uptime * (effect.base + effect.bonusHealthRatio * next.bonusHp),
+    drain: (effect) => context.fightSeconds * 1.7 / effect.cooldown * effect.bonusHealthRatio * next.bonusHp,
+    thorns: (effect) => attacksTaken * (effect.base + effect.bonusArmorRatio * next.bonusArmor) };
+  let around = 0;
+  for (const [kind, value] of Object.entries(reach)) {
+    for (const effect of next.of(kind)) around += value(effect);
+    for (const effect of next.without(kind)) if (!labelled(effect)) around -= value(effect);
+  }
   if (around) {
-    const amount = around * average('magic') * all;
+    const amount = Math.max(-otherLeft, around * average('magic') * all);
     const share = targets.reduce((sum, target) => sum + target.amount, 0) || 1;
     for (const target of targets) target.amount += amount * target.amount / share;
     total += amount;
@@ -403,7 +426,7 @@ function takenWith(next, context, dealt) {
 const unchanged = (context) => project(context, {});
 
 function offense(plan, context, base) {
-  if (context.outgoingTotal < MIN_OUTGOING) return null;
+  if ((context.measured?.dealt ?? context.outgoingTotal) < MIN_OUTGOING) return null;
   const gainOf = (flags) => {
     const next = project(context, plan, flags);
     const dealt = dealtWith(next, context);
@@ -509,11 +532,17 @@ export function contextAfter(plan, context) {
   const scaled = (split, factor) => Object.fromEntries(SCHOOLS.map((school) => [school, split[school] * factor]));
   const outgoing = context.outgoing.map((target) => {
     const factor = grown.get(target.name) ?? 1;
+    // The growth already holds the new penetration, which the damage before
+    // resistances gets again when it is read.
+    const before = (school) => (school === 'true' ? 1 : now(context, target, school) /
+      multiplier(resistOf(target, school), { percent: next.pen[school].percent, flat: next.pen[school].flat }));
+    const rawParts = (split) => Object.fromEntries(SCHOOLS.map((school) => [school, split[school] * factor * before(school)]));
     return { ...target, attack: scaled(target.attack, factor), ability: scaled(target.ability, factor), other: scaled(target.other, factor),
-      ...(target.raw && { raw: Object.fromEntries(Object.entries(target.raw).map(([part, split]) => [part, scaled(split, factor)])) }) };
+      ...(target.raw && { raw: Object.fromEntries(Object.entries(target.raw).map(([part, split]) => [part, rawParts(split)])) }) };
   });
+  const itemDamage = context.itemDamage && Object.fromEntries(Object.entries(context.itemDamage).filter(([id]) => next.owned.includes(Number(id))));
   return {
-    ...context, outgoing, outgoingTotal: dealt.total, gameOutgoing: context.gameOutgoing * (before.total > 0 ? dealt.total / before.total : 1),
+    ...context, outgoing, itemDamage, measured: context.measured ?? { dealt: context.outgoingTotal }, outgoingTotal: dealt.total, gameOutgoing: context.gameOutgoing * (before.total > 0 ? dealt.total / before.total : 1),
     me: { ...me, owned: next.owned, items, uniques, groups, apAmp,
       ad: next.ad, ap: next.ap, bonusAd: next.bonusAd, crit: next.crit, critDamage: next.critDamage, attackSpeedBonus: next.attackSpeed - 1,
       haste: next.haste, armor: next.armor, mr: next.mr, hp: next.hp, bonusArmor: next.bonusArmor, bonusMr: next.bonusMr, bonusHp: next.bonusHp,

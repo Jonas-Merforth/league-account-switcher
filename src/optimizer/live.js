@@ -13,6 +13,8 @@ export const SIDES = {
 const shownRows = () => (window.innerWidth >= 1700 ? 10 : 6);
 const expanded = { first: false, second: false };
 let sandbox = null;
+// Rows the player opened stay open while the numbers move.
+const opened = new Set();
 
 // Tanks and healers read their own side first. It only changes with the class,
 // so the cards keep their place while the marked one moves.
@@ -105,16 +107,18 @@ const PARTS = { stats: 'Stats', pen: 'Penetration', effects: 'Effects' };
 function rankRow(row, side, { top, picked, hint }) {
   const value = row[side];
   const parts = Object.entries(value.parts).filter(([, amount]) => Math.abs(amount) >= 0.005).map(([key, amount]) => `${PARTS[key]} ${signed(amount)}`);
-  const detail = el('div', { class: 'rank-detail hidden' }, [
+  const key = `${side}-${row.id}`;
+  const detail = el('div', { class: `rank-detail${opened.has(key) ? '' : ' hidden'}` }, [
     el('p', { text: `${gold(row.remainingCost)}${row.remainingCost < row.cost ? ` left of ${gold(row.cost)}` : ''} \u00b7 ${siteLine(row.site, row.counter)}${row.matchup ? ` \u00b7 ${percent(row.matchup.winRate)} against your lane opponent (${number.format(row.matchup.games)} games)` : ''}` }),
     parts.length > 0 && el('p', { text: `Where it comes from: ${parts.join(', ')}` }),
     row.utility.length > 0 && el('p', { text: `Also: ${row.utility.join(', ')}` }),
     value.targets?.length > 0 && el('ul', { class: 'targets' }, value.targets.filter((target) => target.share >= 0.03).map((target) =>
       el('li', {}, [el('span', { text: target.name }), el('b', { text: whole(target.gain) }), el('span', { class: 'muted', text: `${Math.round(target.share * 100)}% of your damage` })])))
   ]);
-  const button = el('button', { type: 'button', class: 'rank-row', 'aria-expanded': 'false', on: { click: () => {
-    const open = detail.classList.toggle('hidden');
-    button.setAttribute('aria-expanded', String(!open));
+  const button = el('button', { type: 'button', class: 'rank-row', 'data-key': key, 'aria-expanded': String(opened.has(key)), on: { click: () => {
+    const open = !detail.classList.toggle('hidden');
+    if (open) opened.add(key); else opened.delete(key);
+    button.setAttribute('aria-expanded', String(open));
   } } }, [
     itemIcon(row.id, 32),
     el('span', { class: 'rank-name' }, [
@@ -229,7 +233,12 @@ export function renderLive() {
   };
   const view = live.inGame && analysis?.ready && analysis.champion.id === live.me?.championId ? analysis : null;
   $('liveContent').classList.toggle('hidden', !view);
-  if (!live.inGame) forgetPick();
+  if (!live.inGame) {
+    forgetPick();
+    opened.clear();
+    // The next game starts with its own build in the sandbox.
+    sandbox = null;
+  }
   if (!live.inGame) return say('No game is running. This page wakes up by itself when your match starts.');
   if (!view) return say('Reading your game\u2026');
   const [first, second] = sideOrder(view);

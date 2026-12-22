@@ -220,6 +220,8 @@ export function buildContext({ game, tracked, staticData, candidates, basis = nu
     },
     outgoing, incoming, sustain, outgoingTotal, incomingTotal, gameOutgoing,
     fightSeconds: number((dealt.basis === 'recent' ? profile?.recent : profile?.game)?.fightSeconds, 0) || gameFights,
+    // What owned item effects dealt in the same fights.
+    itemDamage: (dealt.basis === 'recent' ? profile?.recent : profile?.game)?.items ?? null,
     // Lifesteal only works on basic attacks.
     attackShare: outgoingTotal > 0 ? outgoing.reduce((amount, party) => amount + sum(party.attack), 0) / outgoingTotal : 0,
     support: givenToAllies > 0 ? { amount: givenToAllies, fightSeconds: gameFights } : null,

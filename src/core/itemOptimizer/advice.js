@@ -160,6 +160,9 @@ export function explain(row, item, side, context) {
       const thick = targets.filter(({ share }) => share >= 0.1).sort((a, b) => b.target[stat] - a.target[stat]).slice(0, 2);
       reasons.push(`${list(thick.map(({ target }) => `${target.name} (${Math.round(target[stat])})`))} ${thick.length > 1 ? 'have' : 'has'} the most ${label} among those you hit, and ${percent(split[school])} of your damage is ${NAMES[school]}.`);
     }
+    const shred = item.effects.find((effect) => effect.kind === 'resistShred');
+    if (shred) reasons.push(`It lowers the ${shred.school === 'physical' ? 'Armor' : 'Magic Resist'} of whoever you hit, which helps your team as well.`);
+    if (kinds.has('spellblade')) reasons.push('Your attacks after an ability hit much harder with it.');
     const health = targets.reduce((all, { target, share }) => all + target.maxHealth * share, 0);
     if (kinds.has('healthBurn') || kinds.has('currentHealthOnHit') || kinds.has('maxHealthProc')) reasons.push(`It deals damage by Health, and those you hit average ${thousands(health)}.`);
     if (kinds.has('giantSlayer') && parts.effects >= 0.02) reasons.push('It hits enemies with a lot of extra Health harder.');
@@ -222,18 +225,25 @@ export function shoppingList({ id, owned, gold, items }) {
   const options = (part, depth) => {
     if (stock.get(part) > 0) {
       stock.set(part, stock.get(part) - 1);
-      return [{ buy: [], cost: 0 }];
+      return [[]];
     }
     const children = depth < 4 ? (items[part]?.from || []).map((child) => options(child, depth + 1)) : [];
-    let some = [{ buy: [], cost: 0 }];
-    for (const child of children) some = some.flatMap((one) => child.map((two) => ({ buy: [...one.buy, ...two.buy], cost: one.cost + two.cost })));
-    // Finishing a part uses up what is owned of it.
-    const cost = purchase({ id: part, stats: {}, cost: items[part]?.cost || 0 }, owned, items).cost;
-    return depth === 0 ? some : [...some, { buy: [part], cost }];
+    let some = [[]];
+    for (const child of children) some = some.flatMap((one) => child.map((two) => [...one, ...two]));
+    return depth === 0 ? some : [...some, [part]];
   };
-  const ownedSlots = usedSlots(owned, items);
-  const best = options(id, 0).filter((option) => option.cost > 0 && option.cost <= gold &&
-    ownedSlots + option.buy.filter((part) => !(items[part]?.from || []).some((child) => owned.includes(child))).length <= BUILD_SLOTS)
+  // Priced one after the other, because an owned part is only used up once.
+  const priced = (buy) => {
+    let stock = [...owned];
+    let cost = 0;
+    for (const part of buy) {
+      const bought = purchase({ id: part, stats: {}, cost: items[part]?.cost || 0 }, stock, items);
+      cost += bought.cost;
+      stock = [...bought.kept, part];
+    }
+    return { buy, cost, slots: usedSlots(stock, items) };
+  };
+  const best = options(id, 0).map(priced).filter((option) => option.cost > 0 && option.cost <= gold && option.slots <= BUILD_SLOTS)
     .sort((a, b) => b.cost - a.cost || a.buy.length - b.buy.length)[0];
   return { complete: false, buy: best?.buy ?? [], cost: best?.cost ?? 0, left: Math.floor(gold - (best?.cost ?? 0)),
     missing: Math.max(0, Math.ceil(whole.cost - gold)), noSlot: free < 1 };
