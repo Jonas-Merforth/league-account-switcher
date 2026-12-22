@@ -2,28 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { decompress } from 'fzstd';
 import { SHARED_SOURCE_NAMES } from './damageSourceNames16_22.js';
+import { elfHash, fnvHash } from './spellHash.js';
+import { EFFECT_SCRIPTS, ENEMY_DEATHS_DANCE, EXTRA_SCRIPT_NAMES, LENT_DAMAGE, TRIGGER_NAMES_EFFECT } from './damageEffects.js';
 
-// Damage events identify spells by the lowercase ELF hash of the spell's
-// script name. Item and rune origins use an FNV-1a hash of the origin name.
-export function elfHash(name) {
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) {
-    const code = name.charCodeAt(i);
-    hash = ((hash << 4) + (code >= 65 && code <= 90 ? code + 32 : code)) >>> 0;
-    const high = hash & 0xf0000000;
-    if (high) hash = ((hash ^ (high >>> 24)) & ~high) >>> 0;
-  }
-  return hash;
-}
+export { elfHash, fnvHash };
 
-export function fnvHash(name) {
-  let hash = 0x811c9dc5;
-  for (const char of name.toLowerCase()) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
-  return hash;
-}
-
-const ITEM_ORIGIN = fnvHash('SpellOriginItem');
-const RUNE_ORIGIN = fnvHash('SpellOriginPerk');
+export const ITEM_ORIGIN = fnvHash('SpellOriginItem');
+export const RUNE_ORIGIN = fnvHash('SpellOriginPerk');
 export const SCRIPT_NAME_FIELD = fnvHash('mScriptName');
 export const RUNE_SCRIPT_FIELD = 0x2c13bd72;
 const STRING_TYPE = 0x10;
@@ -354,8 +339,12 @@ function mayhemName(name) {
 
 const augmentName = (name) =>
   humanizeName(name.replace(/^Augment_/i, '').replace(/^(?:ARAM|Kiwi|Cherry|Arena)_/i, '').split('_')[0]);
+// Numbered parts of one spell, such as Crit and Crit 2, share a row.
 const detailName = (rest) =>
-  humanizeName(rest.replace(/(?:Missile|Damage|Dmg|Spell|Wrapper)\d*$/i, '').replace(/(?:^|(?<=[a-z0-9_]))(?:Mis|Cast)\d*$/, ''));
+  humanizeName(rest.replace(/(?:Missile|Damage|Dmg|Spell|Wrapper)\d*$/i, '').replace(/(?:^|(?<=[a-z0-9_]))(?:Mis|Cast)\d*$/, ''))
+    .replace(/\s*\d+$/, '');
+const plainKey = (text) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+const augmentKey = (script) => plainKey(script.replace(/^(?:Augment|Kiwi)_/i, '').replace(/^(?:ARAM|Kiwi|Cherry|Arena)_/i, ''));
 const generatedId = (raw, kind) => new RegExp(`^GeneratedTip_${kind}_([A-Za-z0-9_]+)_DisplayName$`).exec(raw || '')?.[1];
 const SLOTS = { Q: 'Q', W: 'W', E: 'E', R: 'R', Passive: 'P' };
 const KIT_SPELLS = ['Q', 'W', 'E', 'R', 'Passive', 'BasicAttack', 'BasicAttack2', 'BasicAttack3', 'CritAttack', 'CritAttack2'];
@@ -364,16 +353,25 @@ const ATTACK_SCRIPTS = ['BasicAttack', 'CritAttack',
   ...Array.from({ length: 8 }, (_, index) => `BasicAttack${index + 2}`),
   ...Array.from({ length: 8 }, (_, index) => `CritAttack${index + 2}`)];
 
+// Attacks that League sends under an ability's name without marking them.
+const REPLACED_ATTACKS = { caitlyn: ['Passive'], ashe: ['Q'], twitch: ['FullAutomatic'], draven: ['Spinning'],
+  lucian: ['PassiveAttack'], aphelios: ['W'] };
+
 // Root spell hashes of a champion's basic attacks, as in AatroxBasicAttack2.
 export function basicAttackHashes(model) {
-  return new Set(ATTACK_SCRIPTS.map((script) => elfHash(model + script)));
+  return new Set([...ATTACK_SCRIPTS, ...(REPLACED_ATTACKS[model.toLowerCase()] || [])].map((script) => elfHash(model + script)));
+}
+
+// Root spell hashes of a champion's critical strikes.
+export function critAttackHashes(model) {
+  return new Set(ATTACK_SCRIPTS.filter((script) => script.startsWith('Crit')).map((script) => elfHash(model + script)));
 }
 
 // Turns the three spell hashes of a damage event into a friendly label.
 export class DamageSourceNames {
   constructor(shared = SHARED_SOURCE_NAMES) {
     this.names = new Map();
-    for (const name of shared) this.names.set(elfHash(name), name);
+    for (const name of [...shared, ...EXTRA_SCRIPT_NAMES]) this.names.set(elfHash(name), name);
     this.championNames = new Set();
     this.abilityLinks = new Map();
     this.model = null;
@@ -382,6 +380,11 @@ export class DamageSourceNames {
     this.summoners = new Map();
     this.items = new Map();
     this.runes = new Map();
+    this.runeScripts = new Map();
+    this.augments = new Map();
+    this.ownItems = new Set();
+    this.matchAugments = [];
+    this.gameMode = null;
     this.enemyKits = new Map();
     this.enemyRoster = '';
   }
@@ -406,8 +409,26 @@ export class DamageSourceNames {
       if (!this.names.has(hash)) this.names.set(hash, String(id));
     }
   }
+  // Augment names as the game shows them. Their scripts often use another word:
+  // Pin Cushion's script is called Overkill.
+  addAugmentNames(augments) {
+    for (const { augmentNameId, nameTRA } of Array.isArray(augments) ? augments : []) {
+      if (typeof augmentNameId !== 'string' || typeof nameTRA !== 'string' || !nameTRA.trim()) continue;
+      const key = augmentKey(augmentNameId);
+      if (key.length >= 3 && !this.augments.has(key)) this.augments.set(key, nameTRA.trim().slice(0, 60));
+    }
+  }
+  augmentTitle(script) {
+    const key = augmentKey(script);
+    let best = null;
+    for (const [stem, name] of this.augments) {
+      if (key.startsWith(stem) && (!best || stem.length > best.stem.length)) best = { stem, name };
+    }
+    return best?.name ?? null;
+  }
   updateLive(data) {
     const active = data?.activePlayer;
+    if (typeof data?.gameData?.gameMode === 'string') this.gameMode = data.gameData.gameMode;
     const me = (data?.allPlayers || []).find((player) =>
       (active?.riotId && player.riotId === active.riotId) || (active?.summonerName && player.summonerName === active.summonerName));
     const model = championModelName(me);
@@ -435,11 +456,14 @@ export class DamageSourceNames {
       if (id && typeof spell.displayName === 'string') this.summoners.set(id.toLowerCase(), spell.displayName.slice(0, 80));
     }
     this.addItemNames((me?.items || []).map((item) => ({ id: item?.itemID, name: item?.displayName })));
+    for (const item of me?.items || []) if (Number.isSafeInteger(item?.itemID)) this.ownItems.add(item.itemID).add(item.itemID % 10_000);
     const runes = active?.fullRunes;
     for (const rune of [runes?.keystone, ...(runes?.generalRunes || [])]) {
       if (typeof rune?.displayName !== 'string') continue;
       const key = generatedId(rune.rawDisplayName, 'Perk') || rune.displayName;
       this.runes.set(key.replace(/[^A-Za-z0-9]/g, '').toLowerCase(), rune.displayName.slice(0, 80));
+      // Some runes deal damage under their plain name, such as ArcaneComet.
+      this.runeScripts.set(elfHash(key.replace(/[^A-Za-z0-9]/g, '')), rune.displayName.slice(0, 80));
     }
   }
   // Some effects deal the player's damage in response to an enemy hit. Their
@@ -455,6 +479,7 @@ export class DamageSourceNames {
   setMatchAugments(gameMode, ids) {
     const candidates = gameMode === 'KIWI' ? [...new Set(ids)].filter((id) => MAYHEM_BURN_AUGMENTS.has(id)) : [];
     this.burnAugment = candidates.length === 1 ? MAYHEM_BURN_AUGMENTS.get(candidates[0]) : null;
+    this.matchAugments = gameMode === 'KIWI' ? [...new Set(ids)] : [];
   }
   describe(hash) {
     if (!hash) return null;
@@ -466,8 +491,11 @@ export class DamageSourceNames {
     const lower = name.toLowerCase();
     const itemId = /^(\d{4,6})(?![\d])/.exec(name)?.[1];
     if (itemId) return { kind: 'item', id: Number(itemId) };
-    if (lower.startsWith('augment_')) return { kind: 'augment', name: augmentName(name) };
-    if (lower.startsWith('kiwi_')) return { kind: 'augment', ...mayhemName(name) };
+    if (/^(?:augment|kiwi)_/.test(lower)) {
+      const title = this.augmentTitle(name);
+      if (title) return { kind: 'augment', name: title };
+      return { kind: 'augment', ...(lower.startsWith('kiwi_') ? mayhemName(name) : { name: augmentName(name) }) };
+    }
     const rune = RUNE_SCRIPT.exec(name)?.[1];
     if (rune) return { kind: 'rune', name: rune };
     const summoner = SUMMONER_ALIASES.get(lower) || (lower.startsWith('summoner') ? name : null);
@@ -484,10 +512,20 @@ export class DamageSourceNames {
     const describedScript = this.describe(script);
     const describedMissile = this.describe(missile);
     const effect = (described) => ['item', 'augment', 'rune'].includes(described?.kind);
+    if (script === ENEMY_DEATHS_DANCE) return { group: 'item', name: 'Enemy Death’s Dance', detail: 'your damage, dealt over time', id: 6333 };
+    const unnamed = this.effectLabel(root, script, describedRoot, describedMissile);
+    if (unnamed) return unnamed;
     if (effect(describedScript)) return this.present(describedScript);
+    for (const [hash, described] of [[script, describedScript], [root, describedRoot]]) {
+      if (LENT_DAMAGE.has(hash) && described?.kind !== 'champion' && !effect(describedRoot)) return { group: 'other', name: LENT_DAMAGE.get(hash) };
+    }
+    if (this.runeScripts.has(script)) return { group: 'rune', name: this.runeScripts.get(script) };
     if (describedRoot && !['itemOrigin', 'runeOrigin'].includes(describedRoot.kind)) return this.present(describedRoot);
     if (describedRoot?.kind === 'itemOrigin' && this.items.has(script)) return this.present({ kind: 'item', id: script });
-    if (effect(describedMissile)) return this.present(describedMissile);
+    // Luden's second bounce repeats the hash of the spell that set it off.
+    if (describedRoot?.kind === 'itemOrigin' && describedScript?.kind === 'champion' && this.ownItems.has(6655)) return this.present({ kind: 'item', id: 6655 });
+    const origin = ['itemOrigin', 'runeOrigin'].includes(describedRoot?.kind);
+    if (effect(describedMissile) && (!origin || !script || describedScript || TRIGGER_NAMES_EFFECT.has(script))) return this.present(describedMissile);
     if (describedRoot?.kind === 'itemOrigin') return { group: 'item', name: 'Other item effects' };
     if (describedRoot?.kind === 'runeOrigin') return { group: 'rune', name: 'Runes' };
     if (this.enemyKits.has(root)) return { group: 'other', name: 'Triggered by enemy hits' };
@@ -495,6 +533,21 @@ export class DamageSourceNames {
       if (described && !['itemOrigin', 'runeOrigin'].includes(described.kind)) return this.present(described);
     }
     return { group: 'other', name: 'Other' };
+  }
+  // Effects whose script has no name in the game files.
+  effectLabel(root, script, describedRoot, describedMissile) {
+    const known = EFFECT_SCRIPTS.get(script);
+    if (!known || (known.rootless && root) || (known.ownSpell && describedRoot?.kind !== 'champion')) return null;
+    if (known.augment) {
+      if (this.gameMode && this.gameMode !== 'KIWI') return null;
+      const owned = this.matchAugments.map((id) => known.ids?.[id]).filter(Boolean);
+      return { group: 'augment', name: owned.length === 1 ? owned[0] : known.augment };
+    }
+    if (known.rune) return { group: 'rune', name: known.rune };
+    if (known.item) return this.present({ kind: 'item', id: known.item });
+    // One script for a family of items. The trigger names it, or what the player owned.
+    const id = known.family.includes(describedMissile?.id) ? describedMissile.id : known.family.find((item) => this.ownItems.has(item));
+    return id ? this.present({ kind: 'item', id }) : null;
   }
   // Matches a script name such as Hurricane to Runaan's Hurricane.
   itemNamed(name) {
@@ -504,7 +557,12 @@ export class DamageSourceNames {
   }
   present(described) {
     switch (described.kind) {
-      case 'item': return { group: 'item', name: described.name ? this.itemNamed(described.name) : this.items.get(described.id) || `Item ${described.id}` };
+      case 'item': {
+        const name = described.name ? this.itemNamed(described.name) : this.items.get(described.id) || `Item ${described.id}`;
+        // The ID finds the item's icon.
+        const id = described.id ?? [...this.items].find(([, item]) => item === name)?.[0];
+        return { group: 'item', name, ...(id && { id }) };
+      }
       case 'augment': return { group: 'augment', name: described.name || 'Augment', ...(described.detail && { detail: described.detail }) };
       case 'rune': {
         const key = described.name.replace(/Temp$/, '').toLowerCase();

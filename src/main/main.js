@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, shell } from 'electron';
+import { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, shell, screen } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,8 @@ import { createUpdater } from './updater.js';
 import { LcuClient } from '../core/lcu.js';
 import { DamageRecorder } from '../core/damageRecorder.js';
 import { pruneStaleCaptures } from '../core/damageTemporaryFiles.js';
+import { LiveIcons } from '../core/liveIcons.js';
+import { loadWindowBounds, saveWindowBounds } from '../core/windowBounds.js';
 import { ClientMonitor } from '../core/clientMonitor.js';
 import { ClientCleanupMonitor } from '../core/clientCleanup.js';
 import { dismissLeagueCelebrationToast } from '../core/leagueToastCleanup.js';
@@ -112,7 +114,14 @@ const damageRecorder = new DamageRecorder({
   temporaryDirectory: damageTemporaryDirectory,
   readMatch: (gameId) => lcu.forCurrentSession().get(`/lol-match-history/v1/games/${gameId}`),
   readItems: () => lcu.forCurrentSession().get('/lol-game-data/assets/v1/items.json'),
+  readAugments: () => lcu.forCurrentSession().get('/lol-game-data/assets/v1/cherry-augments.json'),
   readChampions: () => lcu.forCurrentSession().get('/lol-game-data/assets/v1/champion-summary.json')
+});
+const liveIcons = new LiveIcons({
+  directory: path.join(app.getPath('userData'), 'live-icons'),
+  readChampions: () => lcu.forCurrentSession().get('/lol-game-data/assets/v1/champion-summary.json'),
+  readItems: () => lcu.forCurrentSession().get('/lol-game-data/assets/v1/items.json'),
+  readAsset: (endpoint) => lcu.forCurrentSession().getBuffer(endpoint)
 });
 const friendRankService = new FriendRankService({ lcu, log });
 const spectatorStatsService = new SpectatorStatsService({
@@ -670,12 +679,40 @@ function focusedMainWindowHandle() {
   }
 }
 
+const MIN_WINDOW = { minWidth: 420, minHeight: 520 };
+// Maximizing also shows a window, so a hidden start waits until it is opened.
+let restoreMaximized = false;
+
+// Writes the position a moment after the window stops moving, and on close.
+function rememberWindowBounds(window) {
+  if (SELFTEST) return;
+  let timer = null;
+  const read = () => ({ ...window.getNormalBounds(), maximized: window.isMaximized() || restoreMaximized });
+  // Only what the user changed is written. A hidden start or a missing screen
+  // keeps the remembered place, and scaled screens read back a pixel more.
+  let last = read();
+  const save = () => {
+    clearTimeout(timer);
+    timer = null;
+    if (window.isDestroyed() || window.isMinimized()) return;
+    const next = read();
+    if (next.maximized === last.maximized && ['x', 'y', 'width', 'height'].every((key) => Math.abs(next[key] - last[key]) <= 2)) return;
+    last = next;
+    saveWindowBounds(app.getPath('userData'), next);
+  };
+  const later = () => { clearTimeout(timer); timer = setTimeout(save, 500); };
+  for (const event of ['move', 'resize', 'maximize', 'unmaximize']) window.on(event, later);
+  window.on('close', save);
+}
+
 function createMainWindow() {
+  const saved = SELFTEST ? null
+    : loadWindowBounds(app.getPath('userData'), screen.getAllDisplays().map((display) => display.workArea), MIN_WINDOW);
   mainWindow = new BrowserWindow({
-    width: 500,
-    height: 680,
-    minWidth: 420,
-    minHeight: 520,
+    width: saved?.width ?? 500,
+    height: saved?.height ?? 680,
+    ...(saved && { x: saved.x, y: saved.y }),
+    ...MIN_WINDOW,
     show: false,
     title: 'League Account Switcher',
     icon: loadIcon(ICON_PNG),
@@ -689,6 +726,13 @@ function createMainWindow() {
     }
   });
 
+  if (saved) {
+    // Set again once the window exists: screens with different scaling
+    // otherwise change the size that was passed in above.
+    mainWindow.setBounds({ x: saved.x, y: saved.y, width: saved.width, height: saved.height });
+    restoreMaximized = saved.maximized;
+  }
+  rememberWindowBounds(mainWindow);
   mainWindow.loadFile(INDEX_HTML);
 
   // Close = hide to tray (unless the user chose Quit from the tray menu).
@@ -706,6 +750,7 @@ function createMainWindow() {
 function showMainWindow() {
   if (!mainWindow) createMainWindow();
   if (mainWindow.isMinimized()) mainWindow.restore();
+  if (restoreMaximized) { restoreMaximized = false; mainWindow.maximize(); }
   mainWindow.show();
   mainWindow.focus();
 }
@@ -1088,6 +1133,7 @@ ipcMain.handle('damage:record', (_event, mode) => {
   return damageRecorder.start(mode);
 });
 ipcMain.handle('damage:stop', () => damageRecorder.stop());
+ipcMain.handle('damage:icons', (_event, request) => liveIcons.lookup(request ?? {}));
 ipcMain.handle('damage:fight-gap', (_event, seconds) => damageRecorder.setFightGap(seconds));
 ipcMain.handle('damage:open-folder', (_event, savedId) => {
   const directory = savedId ? damageRecorder.history.read(savedId)?.sessionDirectory : damageRecorder.sessionDirectory;

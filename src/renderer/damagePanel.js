@@ -1,6 +1,15 @@
 import { combatHealedBack, healedBack, healingReceived, shieldedShare } from '../core/healingTracker.js';
+import { fightToShow } from '../core/damageTracker.js';
 import { pairGoldMatchups } from '../core/goldMatchups.js';
 import { RANK_STATS, teamRankings } from './teamRanking.js';
+import { antiHealMessage, antiShieldMessage, cardMessage, openAdvice, penetrationMessage } from './adviceText.js';
+import { columnCount, columnsFor } from './cardLayout.js';
+import { iconsDue, onIcons } from './iconCache.js';
+import { renderDefense } from './defenseView.js';
+import { renderGlance } from './glanceView.js';
+import { objectiveNodes } from './objectivesView.js';
+import { championBadge, element, morphChildren, showItemIcon, TYPE_NAMES, TYPES } from './liveDom.js';
+import { clock, oneDecimal, ordinal, percent, percentOf, short, signedGold, whole } from './numbers.js';
 
 let timer;
 let initialized = false;
@@ -11,9 +20,9 @@ let targetScope = 'champion';
 let teamView = 'match';
 let goldView = 'team';
 let healingView = 'healing';
-let penView = 'percent';
+let penView = '';
 let rankView = RANK_STATS[0].id;
-let lastAdvice = '';
+let layoutView = 'detailed';
 let refreshQueued = false;
 let lastState = null;
 let recording = null;
@@ -24,19 +33,16 @@ let lastRendered = '';
 let panelActive = false;
 // Long source lists show the top rows until expanded. Collapsed on every start.
 const COLLAPSED_ROWS = 5;
+const FIGHT_ATTACKERS = 3;
+const LOSSY_PACKETS = 50;
 const expandedCards = new Set();
 const collapsedCards = new Set();
 const lastCards = new Map();
 const get = (id) => document.getElementById(id);
-const whole = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
-const oneDecimal = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 0 });
 const gameDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
 const recapTime = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 1, maximumFractionDigits: 1, roundingMode: 'halfEven', useGrouping: false
 });
-const TYPES = ['physical', 'magic', 'true'];
-const TYPE_NAMES = { physical: 'Physical', magic: 'Magic', true: 'True' };
 const GROUP_GLYPHS = { attack: 'AA', item: '◆', augment: '✦', rune: '◈', summoner: '✶', other: '•' };
 const GROUP_LABELS = { item: 'Item', augment: 'Augment', rune: 'Rune', summoner: 'Summoner spell' };
 const STATUS = {
@@ -49,30 +55,25 @@ const STATUS = {
   complete: 'Recording finished'
 };
 
-function clock(seconds) {
-  const total = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(total / 3600);
-  const rest = `${String(Math.floor(total / 60) % 60).padStart(hours ? 2 : 1, '0')}:${String(total % 60).padStart(2, '0')}`;
-  return hours ? `${hours}:${rest}` : rest;
-}
-
 function recapSeconds(duration) {
   // League rounds the float to hundredths before formatting it to tenths.
   const hundredths = Math.trunc(Math.fround(Math.fround(duration * 100) + 0.4999999701976776));
   return `${recapTime.format(Math.fround(hundredths / 100))} s`;
 }
 
-function sourceChip(result) {
-  if (result?.fromMatchHistory) return result.includesPracticeDummies ? 'Match History · incl. dummies' : 'Match History';
-  if (result?.beforeRecording != null) return 'Spectator + capture';
-  return 'Reported';
+// How a number came about, as [badge, explanation].
+function sourceChip(id, result) {
+  if (result?.fromDeathRecap) return ['Death Recap', 'Total and time come from League’s own Death Recap.'];
+  if (id === 'damageFight') return ['Estimate', 'Where a fight starts and ends follows the rules behind League’s Death Recap. The hits in it are exact.'];
+  if (result?.fromMatchHistory) return [result.includesPracticeDummies ? 'Match History · incl. dummies' : 'Match History', 'The final total League reports after the game.'];
+  if (result?.beforeRecording != null) return ['Spectator + capture', 'Tracking started after the game did. The part before that comes from League’s spectator feed.'];
+  return ['Exact', 'Every hit you land as League reports it.'];
 }
 
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text != null) node.textContent = text;
-  return node;
+// Short facts in one line, starting with a capital letter.
+function joined(details) {
+  const text = details.filter(Boolean).join(' · ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function renderTypes(card, types) {
@@ -102,6 +103,7 @@ function sourceRow(source, top, sum) {
   badge.dataset.group = source.group || 'other';
   if (source.slot && source.group === 'ability') badge.dataset.slot = source.slot;
   if (GROUP_LABELS[source.group]) badge.title = GROUP_LABELS[source.group];
+  showItemIcon(badge, source.id);
   const name = element('span', 'damage-row-name', source.name);
   const detail = source.detail || GROUP_LABELS[source.group];
   if (detail) name.append(element('small', null, detail));
@@ -121,13 +123,13 @@ function renderCard(id, result, options = {}) {
   const card = get(id);
   const total = result?.displayTotal ?? result?.total;
   card.querySelector('.damage-value').textContent = total != null ? whole.format(total) : '—';
-  const chip = result?.fromDeathRecap ? 'Death Recap'
-    : id === 'damageFight' ? 'Estimate' : sourceChip(result);
-  card.querySelector('.damage-source').textContent = chip;
-  card.querySelector('.damage-source').classList.toggle('hidden', !result);
+  const chip = card.querySelector('.damage-source');
+  [chip.textContent, chip.title] = sourceChip(id, result);
+  chip.classList.toggle('hidden', !result);
   card.querySelector('.damage-live').classList.toggle('hidden', !live);
   const details = [];
-  if (result?.dps != null) details.push(`${oneDecimal.format(result.dps)} DPS`);
+  // Damage per second says nothing about a fight that has just begun.
+  if (result?.dps != null && !(id === 'damageFight' && !recap && result.duration < 1)) details.push(`${oneDecimal.format(result.dps)} DPS`);
   if (result && recap) details.push(recapSeconds(result.duration));
   else if (result && id === 'damageFight') details.push(`${oneDecimal.format(result.duration)} s`);
   else if (result?.duration > 0) details.push(clock(result.duration));
@@ -136,11 +138,11 @@ function renderCard(id, result, options = {}) {
     details.push(`${whole.format(result.hits)} ${label}${result.hits === 1 ? 'hit' : 'hits'}`);
   }
   if (result?.breakdownTotal != null && Math.trunc(result.breakdownTotal) !== result.total) {
-    details.push(`${whole.format(result.breakdownTotal)} in spectator + capture breakdown`);
+    details.push(`Breakdown covers ${whole.format(result.breakdownTotal)}`);
   }
   if (result?.sourcesTotal != null) details.push(`Breakdown adds up to ${whole.format(result.sourcesTotal)}`);
-  if (result?.sourcesUnavailable) details.push('Source totals unavailable');
-  else if (result?.fromDeathRecap && result.sources.length) details.push('Captured sources');
+  if (result?.sourcesUnavailable) details.push('No ability split for this fight');
+  else if (result?.fromDeathRecap && result.sources.length) details.push('Split from captured hits');
   card.querySelector('.damage-rate').textContent = details.join(' · ');
   card.querySelector('.damage-rate').title = result?.sourcesTotal != null
     ? result.sourcesTotal > result.total
@@ -160,8 +162,7 @@ function renderCard(id, result, options = {}) {
   const more = card.querySelector('.damage-more');
   const hidden = more && !expandedCards.has(id) ? Math.max(0, sources - COLLAPSED_ROWS) : 0;
   const shown = hidden ? [...rows.slice(0, COLLAPSED_ROWS), ...rows.slice(sources)] : rows;
-  const list = card.querySelector('.damage-breakdown');
-  list.replaceChildren(...shown.map((source) => sourceRow(source, top, sum)));
+  morphChildren(card.querySelector('.damage-breakdown'), shown.map((source) => sourceRow(source, top, sum)));
   if (more) {
     const expandable = sources > COLLAPSED_ROWS;
     more.classList.toggle('hidden', !expandable);
@@ -171,21 +172,26 @@ function renderCard(id, result, options = {}) {
   card.querySelector('.damage-empty').classList.toggle('hidden', !!result && (id === 'damageFight' || rows.length > 0 || result.total > 0));
 }
 
-function attackerBadge(name) {
-  const words = name.split(/[\s.'’&,]+/).filter(Boolean);
-  if (words.length > 1) return (words[0][0] + words[1][0]).toUpperCase();
-  return name.slice(0, 2).replace(/^./, (letter) => letter.toUpperCase());
+// More per row when the card is wide enough. Narrow cards keep it in the tooltip.
+function wideNote(row, parts, className = 'wide-only') {
+  const text = parts.filter(Boolean).join(' · ');
+  if (text) row.querySelector('.damage-row-name').append(element('small', className, text));
 }
+const mainSchool = (types) => {
+  const known = TYPES.map((type) => [type, types?.[type] || 0]).sort((a, b) => b[1] - a[1]);
+  const sum = known.reduce((total, [, value]) => total + value, 0);
+  return sum > 0 ? `${percentOf(known[0][1] / sum)} ${known[0][0]}` : '';
+};
 
 function partyRow(attacker, top, sum) {
   const enemy = attacker.kind === 'champion';
   const row = element('li', `damage-row damage-attacker group-${enemy ? 'enemy' : 'other'}`);
-  const badge = element('span', 'damage-slot', enemy ? attackerBadge(attacker.name) : '•');
-  badge.dataset.group = enemy ? 'enemy' : 'other';
+  const badge = enemy ? championBadge(attacker.name) : element('span', 'damage-slot', '•');
+  if (!enemy) badge.dataset.group = 'other';
   const name = element('span', 'damage-row-name', attacker.name);
   const types = TYPES.map((type) => [type, Math.max(0, attacker.types?.[type] || 0)]).filter(([, value]) => value > 0);
   row.title = [attacker.name, ...types.map(([type, value]) => `${TYPE_NAMES[type]} ${whole.format(value)}`)].join(' · ');
-  // The killer's final hit has an amount but no verified damage school.
+  // The killer's part has an amount but no verified damage school.
   if (attacker.finalHits > 0) types.push(['final-hit', attacker.finalHits]);
   // Damage since the last confirmed totals has no damage school yet either.
   if (attacker.live > 0) types.push(['live', attacker.live]);
@@ -205,12 +211,12 @@ function partyRow(attacker, top, sum) {
   return row;
 }
 
-// Damage the player received, ranked by attacker.
 // Damage taken by attacker, or the player's damage by target.
 // With `champions`, the damage type bar counts enemy champions only and the
 // card shows how much of their damage came from basic attacks. Minions,
 // turrets and monsters would otherwise skew an Armor or Magic Resist choice.
-function renderParties(id, summary, parties, { champions = false } = {}) {
+// `toKill` is how much of the player's damage each enemy takes to kill.
+function renderParties(id, summary, parties, { champions = false, toKill } = {}) {
   const card = get(id);
   const has = summary?.total > 0;
   card.querySelector('.damage-value').textContent = has ? whole.format(summary.total) : '—';
@@ -224,12 +230,24 @@ function renderParties(id, summary, parties, { champions = false } = {}) {
   const heroTypes = heroes.length ? Object.fromEntries(TYPES.map((type) =>
     [type, heroes.reduce((total, attacker) => total + (attacker.types?.[type] || 0), 0)])) : null;
   renderTypes(card, has ? heroTypes ?? summary.types : null);
-  card.querySelector('.damage-type-note')?.classList.toggle('hidden', !heroTypes);
+  const note = card.querySelector('.damage-type-note');
+  if (note) {
+    note.classList.toggle('hidden', !heroTypes);
+    note.textContent = heroTypes ? `${whole.format(heroes.reduce((total, attacker) => total + attacker.amount, 0))} from enemy champions` : '';
+  }
   const sum = rows.reduce((total, attacker) => total + attacker.amount, 0);
-  card.querySelector('.damage-breakdown').replaceChildren(...rows.map((attacker) => {
+  morphChildren(card.querySelector('.damage-breakdown'), rows.map((attacker) => {
     const row = partyRow(attacker, Math.max(...rows.map((entry) => entry.amount)), sum);
-    if (champions && attacker.kind === 'champion' && Number.isFinite(attacker.attack)) {
-      row.title += ` · Basic attacks ${percentOf(attacker.attack / attacker.amount)}`;
+    const needed = attacker.kind === 'champion' ? toKill?.get(attacker.name) : null;
+    if (needed) {
+      row.querySelector('.damage-row-name').append(element('small', null, `${(needed / 1000).toFixed(1)}k to kill`));
+      wideNote(row, [mainSchool(attacker.types)]);
+      row.title += ` · Takes ≈${whole.format(Math.round(needed / 10) * 10)} of your damage, before Armor and Magic Resist, from full Health`;
+    }
+    if (champions && attacker.kind === 'champion') {
+      const attacks = Number.isFinite(attacker.attack) ? percentOf(attacker.attack / attacker.amount) : null;
+      if (attacks) row.title += ` · Basic attacks ${attacks}`;
+      wideNote(row, [mainSchool(attacker.types), attacks && `${attacks} basic attacks`]);
     }
     return row;
   }));
@@ -260,7 +278,7 @@ const TEAM_DAMAGE_SOURCES = {
   matchHistory: ['Match History', 'Final damage totals reported by League after the match.'],
   spectator: ['Spectator feed', 'Damage totals from League’s delayed scoreboard. The Live badge marks damage added since the last update.'],
   live: ['Live estimate', 'Champion damage estimated from recent hits your game client sees.'],
-  takedowns: ['Captured takedowns', 'Champion kills recorded by your game client since tracking began. Includes each killer’s finishing hit and damage League credits to assisters.']
+  takedowns: ['Captured takedowns', 'Champion kills seen by your game client since tracking began. Counts the last 20 seconds before each kill. Assist damage comes from League. The killer’s part is exact for you and estimated for everyone else.']
 };
 
 function setTeamDamageSource(chip, source) {
@@ -268,11 +286,6 @@ function setTeamDamageSource(chip, source) {
   chip.textContent = label;
   chip.title = description;
 }
-
-const ordinal = (value) => {
-  const rule = new Intl.PluralRules('en-US', { type: 'ordinal' }).select(value);
-  return `${value}${{ one: 'st', two: 'nd', few: 'rd' }[rule] || 'th'}`;
-};
 
 // The live part is the damage since the confirmed totals. A player's own
 // hits are captured exactly. Everyone else's are estimated.
@@ -282,12 +295,12 @@ function teamRow(player, side, metric, top, sum, live, place) {
   const estimated = live && player.live?.estimated > 0;
   const row = partyRow({ name: player.name, kind: 'champion', amount, types: player[metric], live: recent, estimated }, top, sum);
   row.className = `damage-row damage-attacker damage-team-row group-${side === 'unknown' ? 'other' : side}${player.you ? ' is-you' : ''}`;
-  const badge = row.querySelector('.damage-slot');
-  badge.dataset.group = 'enemy';
   if (player.you) row.querySelector('.damage-row-name').append(element('span', 'damage-you', place ? `You · ${ordinal(place)}` : 'You'));
   if (recent > 0) row.title += ` · ${estimated ? 'Live estimate' : 'Captured live'} ${whole.format(recent)}`;
   if (player.taken?.total > 0) row.title += ` · Taken ${whole.format(player.taken.total)}`;
   row.title += ` · ${player.kills}/${player.deaths}/${player.assists}`;
+  const taken = (player.taken?.total || 0) + (live ? player.live?.taken || 0 : 0);
+  wideNote(row, [Number.isInteger(player.kills) && `${player.kills}/${player.deaths}/${player.assists}`, taken > 0 && `took ${short(taken)}`]);
   return row;
 }
 
@@ -301,29 +314,51 @@ function setPlace(card, place, of) {
   label.classList.toggle('hidden', !place);
 }
 
+// Without League's feed nobody's damage has a type for the whole game.
+function teamLegend(card, shown, { live = false, finalHit = false, untyped = false } = {}) {
+  const legend = card.querySelector('.damage-team-legend');
+  legend.classList.toggle('hidden', !shown);
+  for (const type of TYPES) legend.querySelector(`[data-type="${type}"]`).classList.toggle('hidden', untyped);
+  const recent = legend.querySelector('[data-type="live"]');
+  recent.classList.toggle('hidden', !live);
+  recent.textContent = untyped ? 'Estimated from tracked hits, type not known' : 'Just now, type not known yet';
+  legend.querySelector('[data-type="final-hit"]').classList.toggle('hidden', !finalHit);
+}
+
 function renderTakedowns(card, state) {
-  setPlace(card);
   const groups = state?.takedowns || [];
   const players = groups.flatMap((group) => group.players);
   const top = Math.max(0, ...players.map((player) => player.total));
-  const ally = groups.find((group) => group.side === 'ally');
-  const allyTotal = ally?.players.reduce((sum, row) => sum + row.total, 0);
+  const allies = groups.find((group) => group.side === 'ally')?.players || [];
+  const allyTotal = allies.reduce((sum, row) => sum + row.total, 0);
+  const me = allies.find((player) => player.you);
+  const place = me && allyTotal > 0 ? 1 + allies.filter((player) => player.total > me.total).length : 0;
+  // Teammates without a takedown have no row yet.
+  const team = state?.team?.teams?.find((group) => group.side === 'ally')?.players.length || 0;
+  setPlace(card, place, Math.max(team, allies.length));
   const chip = card.querySelector('.damage-source');
   setTeamDamageSource(chip, 'takedowns');
   chip.classList.toggle('hidden', !players.length);
-  card.querySelector('.damage-value').textContent = allyTotal == null ? '—' : whole.format(allyTotal);
-  card.querySelector('.damage-rate').textContent = 'Your team · assist damage and final hits since tracking began';
-  card.querySelector('.damage-team-list').replaceChildren(...groups.flatMap(({ side, players }) => {
+  card.querySelector('.damage-value').textContent = place ? ordinal(place) : allies.length ? whole.format(allyTotal) : '—';
+  card.querySelector('.damage-rate').textContent = joined(place
+    ? [`${share(me.total, allyTotal)} of your team’s damage on kills`, `${whole.format(me.total)} of ${whole.format(allyTotal)}`, 'since tracking began']
+    : ['your team’s damage on kills since tracking began']);
+  // Games saved before the killer's whole part was counted only have the final hits.
+  const killPart = (player) => player.onKills ?? player.finalHits;
+  teamLegend(card, players.length > 0, { finalHit: players.some((player) => killPart(player) > 0) });
+  morphChildren(card.querySelector('.damage-team-list'), groups.flatMap(({ side, players }) => {
     const sum = players.reduce((value, row) => value + row.total, 0);
     const head = element('div', 'damage-team-head', SIDE_NAMES[side]);
-    head.append(element('b', null, whole.format(sum)));
+    head.append(element('b', null, (players.some((player) => player.estimated) ? '≈ ' : '') + whole.format(sum)));
     const list = element('ol', 'damage-breakdown');
     for (const player of [...players].sort((a, b) => b.total - a.total)) {
-      const row = partyRow({ name: player.name, kind: 'champion', amount: player.total, types: player, finalHits: player.finalHits }, top, sum);
+      const row = partyRow({ name: player.name, kind: 'champion', amount: player.total, types: player, finalHits: killPart(player), estimated: player.estimated }, top, sum);
       row.className = `damage-row damage-attacker group-${side}${player.you ? ' is-you' : ''}`;
-      if (player.you) row.querySelector('.damage-row-name').append(element('span', 'damage-you', 'You'));
+      if (player.you) row.querySelector('.damage-row-name').append(element('span', 'damage-you', place ? `You · ${ordinal(place)}` : 'You'));
       const assist = player.physical + player.magic + player.true;
-      const detail = `${whole.format(assist)} on assists · ${whole.format(player.finalHits)} on final hits`;
+      const detail = player.onKills == null ? `${whole.format(assist)} on assists · ${whole.format(player.finalHits)} on final hits`
+        : [assist > 0 && `${whole.format(assist)} on assists`, player.onKills > 0 &&
+          `${player.estimated ? '≈ ' : ''}${whole.format(player.onKills)} on own kills, ${whole.format(player.finalHits)} of it final hits`].filter(Boolean).join(' · ');
       row.append(element('small', 'damage-takedown-detail', detail));
       row.title += ` · ${detail}`;
       list.append(row);
@@ -361,6 +396,7 @@ function renderTeam(team, state) {
   card.querySelector('.damage-value').textContent = ranked ? ordinal(place) : '—';
   setPlace(card, place, allies.length);
   const details = [];
+  if (teams.length && metric === 'all') details.push('Damage to all targets');
   if (ranked) {
     details.push(`${share(amount(me), allyTotal)} of your team’s damage`, `${whole.format(amount(me))} of ${whole.format(allyTotal)}`);
     const everyone = teams.flatMap((group) => group.players);
@@ -373,19 +409,19 @@ function renderTeam(team, state) {
   else if (liveOnly && teams.length) {
     details.push(targetScope === 'all' ? 'Champion damage only' : null, `estimated from tracked hits since ${clock(team.liveSince)}`);
   } else if (teams.length && Number.isFinite(team.gameTime)) {
-    if (live) details.push(`confirmed to ${clock(team.gameTime)}, estimated since`);
+    if (live) details.push(`exact until ${clock(team.gameTime)}, estimated since`);
     else {
       details.push(`as of ${clock(team.gameTime)}`);
       if (team.behind != null) details.push(`${clock(team.behind)} behind`);
     }
   }
-  if (live && team.liveGaps) details.push('partial coverage');
+  if (live && team.liveGaps) details.push('a few hits may be missing');
   if (teams.length && !team.identified) details.push('Champions unidentified');
   card.querySelector('.damage-rate').textContent = details.filter(Boolean).join(' · ');
 
   const top = Math.max(0, ...teams.flatMap((group) => group.players.map(amount)));
-  const list = card.querySelector('.damage-team-list');
-  list.replaceChildren(...teams.flatMap((group) => {
+  teamLegend(card, teams.length > 0, { untyped: liveOnly, live: live && teams.some((group) => group.players.some((player) => player.live?.champion > 0)) });
+  morphChildren(card.querySelector('.damage-team-list'), teams.flatMap((group) => {
     const players = [...group.players].sort((a, b) => amount(b) - amount(a));
     const sum = players.reduce((total, player) => total + amount(player), 0);
     const estimated = live && players.some((player) => player.live?.estimated > 0);
@@ -401,8 +437,6 @@ function renderTeam(team, state) {
   empty.classList.toggle('hidden', teams.length > 0);
 }
 
-const percentOf = (value) => value > 0 && value < 0.005 ? '<1%' : percent.format(value);
-
 // Healing a champion received, split into its own healing and healing from
 // teammates. Wounds has to land on the champion being healed.
 function healingParts(player) {
@@ -417,8 +451,7 @@ function healRow(player, top, flagged) {
   const { received, self, others } = healingParts(player);
   const side = player.side === 'unknown' ? 'other' : player.side;
   const row = element('li', `damage-row damage-attacker damage-team-row group-${side}${player.you ? ' is-you' : ''}${flagged ? ' is-flagged' : ''}`);
-  const badge = element('span', 'damage-slot', attackerBadge(player.name));
-  badge.dataset.group = 'enemy';
+  const badge = championBadge(player.name);
   const name = element('span', 'damage-row-name', player.name);
   if (player.you) name.append(element('span', 'damage-you', 'You'));
   const bar = element('span', 'damage-row-bar');
@@ -435,54 +468,19 @@ function healRow(player, top, flagged) {
   const back = healedBack(player);
   const combatBack = combatHealedBack(player);
   row.append(badge, name, element('span', 'damage-row-value', whole.format(received)),
-    element('span', 'damage-row-share', back == null ? '' : percentOf(back)), bar);
+    element('span', 'damage-row-share', (combatBack ?? back) == null ? '' : percentOf(combatBack ?? back)), bar);
   row.title = [player.name, `Received ${whole.format(received)}`, `Self-healing ${whole.format(self)}`,
-    `From teammates ${whole.format(others)}`, player.allies > 0 && `Healed teammates for ${whole.format(player.allies)}`,
+    `From others ${whole.format(others)}`, player.regen >= 100 && `Regeneration ≈${whole.format(player.regen)} (not in League’s heal total)`, player.allies > 0 && `Healed teammates for ${whole.format(player.allies)}`,
     `Damage taken ${whole.format(player.taken)}`,
     back != null && `Healed back ${percentOf(back)} of damage taken (whole game)`,
-    combatBack != null && `${percentOf(combatBack)} in fights (what the anti-heal advice uses)`].filter(Boolean).join(' · ');
+    combatBack != null && `${percentOf(combatBack)} in fights (what the row and the anti-heal advice use)`].filter(Boolean).join(' · ');
+  wideNote(row, [self > 0 && others > 0 && `self ${short(self)}, others ${short(others)}`, player.regen >= 100 && `regeneration ≈\u00a0${short(player.regen)}`], 'extra-wide-only');
   return row;
 }
 
-// The anti-heal banner. Once your team owns a Wounds item, it also says how
-// much of the enemy's fight healing the item actually covered.
-export function antiHealMessage(advice, live) {
-  const healers = (advice?.healers || []).slice(0, 3);
-  if (!healers.length) return null;
-  const owners = advice.owners || [];
-  // Champions healed back and enchanters healing teammates get a sentence each,
-  // led by whichever group holds the biggest healer.
-  const fights = advice.combat === false ? '' : ' in fights';
-  const list = (group) => group.map((healer, index) =>
-    index ? `${healer.name} ${percent.format(healer.share)}` : null);
-  const healed = healers.filter((healer) => !healer.teamHealer);
-  const enchanters = healers.filter((healer) => healer.teamHealer);
-  const sentences = [
-    healed.length && [`${healed[0].name} ${live ? 'is' : 'was'} healed back ${percent.format(healed[0].share)} of damage taken${fights}`,
-      ...list(healed).filter(Boolean)].join(', '),
-    enchanters.length && [`${enchanters[0].name} ${live ? 'heals' : 'healed'} teammates for ${percent.format(enchanters[0].share)} of their team’s damage taken${fights}`,
-      ...list(enchanters).filter(Boolean)].join(', ')
-  ].filter(Boolean);
-  if (healers[0].teamHealer) sentences.reverse();
-  const healing = sentences.map((sentence) => `${sentence}.`).join(' ');
-  if (advice.recommended) {
-    return { tone: 'warn', title: live ? 'Anti-heal recommended' : 'Anti-heal would have helped',
-      text: `${healing} Nobody on your team ${live ? 'has a Wounds item yet' : 'had a Wounds item'}.` };
-  }
-  const owned = `${owners.map((owner) => `${owner.you ? 'You' : owner.name}: ${owner.item}`).join(' · ')}.`;
-  const wounds = advice.wounds;
-  if (!wounds) return { tone: 'ok', title: 'Your team has anti-heal', text: `${owned} ${healing}` };
-  const missed = wounds.top.map((entry) => `${entry.name} ${whole.format(entry.unwounded)}`).join(', ');
-  const coverage = `Wounds covered ${wounds.upperBound ? 'at most ' : ''}≈${percent.format(wounds.coverage)} of their fight healing since your team bought it. ` +
-    `${whole.format(wounds.unwounded)} was healed without Wounds${missed ? ` (${missed})` : ''}.`;
-  return { tone: wounds.low ? 'warn' : 'ok',
-    title: wounds.low ? (live ? 'Anti-heal is rarely applied' : 'Anti-heal was rarely applied') : 'Your team has anti-heal',
-    text: `${owned} ${coverage} ${healing}` };
-}
-
-function renderAntiHeal(card, advice, live) {
+function renderAntiHeal(card, state, live) {
   const box = card.querySelector('.damage-antiheal');
-  const message = antiHealMessage(advice, live);
+  const message = cardMessage(state, 'antiHeal', antiHealMessage(state?.healing?.antiHeal, live));
   box.classList.toggle('hidden', !message);
   if (!message) return;
   box.dataset.tone = message.tone;
@@ -494,8 +492,7 @@ function shieldRow(player, top, flagged) {
   const side = player.side === 'unknown' ? 'other' : player.side;
   const absorbed = player.shieldAbsorbed || 0;
   const row = element('li', `damage-row damage-attacker damage-team-row group-${side}${player.you ? ' is-you' : ''}${flagged ? ' is-flagged' : ''}`);
-  const badge = element('span', 'damage-slot', attackerBadge(player.name));
-  badge.dataset.group = 'enemy';
+  const badge = championBadge(player.name);
   const name = element('span', 'damage-row-name', player.name);
   if (player.you) name.append(element('span', 'damage-you', 'You'));
   const bar = element('span', 'damage-row-bar');
@@ -521,38 +518,10 @@ function shieldRow(player, top, flagged) {
     grantedDetail,
     player.shieldReceived > 0 && `Received ${whole.format(player.shieldReceived)}`,
     `Damage taken ${whole.format(player.taken || 0)}`,
-    blocked != null && `Blocked ${percentOf(blocked)} of incoming damage`
+    blocked != null && `Shields absorbed ${percentOf(blocked)} of the damage aimed at them`
   ].filter(Boolean).join(' · ');
+  wideNote(row, [player.shieldAllies > 0 && `gave teammates ${short(player.shieldAllies)}`]);
   return row;
-}
-
-export function antiShieldMessage(advice, live) {
-  if (!advice?.triggered) return null;
-  const owners = advice.owners || [];
-  const topNames = (advice.shielders || []).slice(0, 3)
-    .map((entry) => `${entry.name} ${percent.format(entry.share)}`).join(', ');
-  const summary = advice.teamTriggered
-    ? `Enemy team blocked ${percent.format(advice.teamShare)} of damage with shields (${whole.format(advice.teamAbsorbed)})` +
-      (topNames ? `: ${topNames}.` : '.')
-    : `${topNames} blocked heavy damage with shields (${whole.format(advice.teamAbsorbed)} team total).`;
-  // The cut depends on who buys it: 50% for melee, 35% for ranged.
-  const cutPct = advice.forTeammateReason === 'melee' ? percent.format(0.5)
-    : advice.forTeammateReason === 'ap' ? `${percent.format(0.35)}–${percent.format(0.5)}`
-      : percent.format(advice.cutRate || 0.35);
-  const teammateTitle = advice.forTeammateReason === 'melee'
-    ? 'Anti-shield recommended for melee AD ally'
-    : 'Anti-shield recommended for AD ally';
-  return {
-    tone: advice.recommended ? 'warn' : 'ok',
-    title: advice.recommended
-      ? (advice.forTeammate
-        ? (live ? teammateTitle : 'Anti-shield would have helped')
-        : (live ? 'Serpent’s Fang recommended' : 'Serpent’s Fang would have helped'))
-      : 'Your team has anti-shield',
-    text: advice.recommended
-      ? `${summary} Nobody on your team ${live ? 'has Serpent’s Fang yet' : 'had Serpent’s Fang'} (~${cutPct} shield cut).`
-      : `${owners.map((owner) => `${owner.you ? 'You' : owner.name}: ${owner.item}`).join(' · ')}. ${summary}`
-  };
 }
 
 function renderAntiShield(card, advice, live) {
@@ -564,6 +533,21 @@ function renderAntiShield(card, advice, live) {
   box.dataset.tone = message.tone;
   card.querySelector('.damage-antishield-title').textContent = message.title;
   card.querySelector('.damage-antishield-text').textContent = message.text;
+}
+
+// What healed you, folded to one line until you open it.
+function renderHealSources(card, sources) {
+  const box = card.querySelector('.heal-sources');
+  box.classList.toggle('hidden', !sources?.length);
+  if (!sources?.length) return;
+  const sum = sources.reduce((total, source) => total + source.amount, 0);
+  const named = sources.filter((source) => source.name !== 'Other');
+  box.querySelector('summary').textContent = `What healed you: ${(named.length ? named : sources).slice(0, 2).map((source) => `${source.name} ${share(source.amount, sum)}`).join(', ')}`;
+  morphChildren(box.querySelector('ol'), sources.map((source) => {
+    const row = sourceRow({ ...source, group: source.group === 'ally' ? 'other' : source.group }, sources[0].amount, sum);
+    if (source.group === 'ally') row.querySelector('.damage-slot').replaceWith(championBadge(source.name));
+    return row;
+  }));
 }
 
 // Every champion's healing or shield absorption since tracking began, grouped by team.
@@ -581,11 +565,12 @@ function renderHealing(healing, state) {
     chip.textContent = 'Estimate';
     chip.title = 'Damage absorbed by shields is estimated from live shield drops during combat ticks.';
   } else {
-    chip.textContent = 'Reported';
-    chip.title = 'Heals reported by League for all ten champions. Each row is the healing that champion received.';
+    chip.textContent = 'Exact';
+    chip.title = 'Every heal League reports for all ten champions. Each row is the healing that champion received.';
   }
-  renderAntiHeal(card, healing?.antiHeal, live);
+  renderAntiHeal(card, state, live);
   renderAntiShield(card, healing?.antiShield, live);
+  renderHealSources(card, shieldsMode ? null : healing?.sources);
 
   const healLegend = card.querySelector('.damage-heal-legend');
   const shieldLegend = card.querySelector('.damage-shield-legend');
@@ -614,18 +599,17 @@ function renderHealing(healing, state) {
     const headline = enemies.length ? enemyAbs : (me?.shieldAbsorbed || 0);
     card.querySelector('.damage-value').textContent = whole.format(headline);
     const details = [];
-    if (enemies.length && enemyAbs + enemyTaken > 0) {
-      details.push(`${percentOf(enemyShare)} of enemy damage blocked`);
+    if (enemies.length) {
+      details.push(`absorbed by enemy shields${enemyAbs + enemyTaken > 0 ? `, ${percentOf(enemyShare)} of the damage aimed at them` : ''}`);
     }
     if (allies.length) details.push(`your team ${whole.format(allyAbs)}`);
     if (me?.shieldAbsorbed > 0) details.push(`you ${whole.format(me.shieldAbsorbed)}`);
     if (healing.partial) details.push(`tracked from ${clock(healing.startedAt)}`);
-    if (healing.gaps) details.push('partial coverage');
-    const text = details.join(' · ');
-    card.querySelector('.damage-rate').textContent = text.charAt(0).toUpperCase() + text.slice(1);
+    if (healing.gaps) details.push('a few hits may be missing');
+    card.querySelector('.damage-rate').textContent = joined(details);
     const flagged = new Set(healing.antiShield?.flaggedNames || []);
     const top = Math.max(0, ...players.map((player) => player.shieldAbsorbed || 0));
-    list.replaceChildren(...['ally', 'enemy', 'unknown'].flatMap((side) => {
+    morphChildren(list, ['ally', 'enemy', 'unknown'].flatMap((side) => {
       const group = players.filter((player) => player.side === side)
         .sort((a, b) => (b.shieldAbsorbed || 0) - (a.shieldAbsorbed || 0));
       if (!group.length) return [];
@@ -649,16 +633,19 @@ function renderHealing(healing, state) {
   const details = [];
   if (mine) details.push('healing you received');
   if (mine && healing.duration > 0) details.push(`${whole.format(mine.received / healing.duration * 60)} per minute`);
-  if (mine?.others > 0) details.push(`self ${whole.format(mine.self)}`, `from teammates ${whole.format(mine.others)}`);
+  if (me?.regen >= 100) details.push(`plus ≈${whole.format(me.regen)} regeneration`);
+  if (mine?.others > 0) details.push(`self ${whole.format(mine.self)}`, `from others ${whole.format(mine.others)}`);
   if (me?.allies > 0) details.push(`you healed teammates for ${whole.format(me.allies)}`);
+  // Their Wounds items cut what you and your team are healed for.
+  const cutters = healing?.antiHeal?.enemyOwners || [];
+  if (cutters.length) details.push(`enemy anti-heal: ${cutters.map((owner) => `${owner.name} (${owner.item})`).join(', ')}`);
   if (players.length && healing.partial) details.push(`tracked from ${clock(healing.startedAt)}`);
-  if (players.length && healing.gaps) details.push('partial coverage');
-  const text = details.join(' · ');
-  card.querySelector('.damage-rate').textContent = text.charAt(0).toUpperCase() + text.slice(1);
+  if (players.length && healing.gaps) details.push('a few heals may be missing');
+  card.querySelector('.damage-rate').textContent = joined(details);
   healLegend.classList.toggle('hidden', !players.length);
   const flagged = new Set((healing?.antiHeal?.healers || []).map((healer) => healer.name));
   const top = Math.max(0, ...players.map((player) => healingReceived(player)));
-  list.replaceChildren(...['ally', 'enemy', 'unknown'].flatMap((side) => {
+  morphChildren(list, ['ally', 'enemy', 'unknown'].flatMap((side) => {
     const group = players.filter((player) => player.side === side)
       .sort((a, b) => healingReceived(b) - healingReceived(a));
     if (!group.length) return [];
@@ -690,12 +677,12 @@ function penEnemyRow(enemy, school, mode, isOwnedView, showOwnedSplit, bench, ma
     ? (gain >= 0.05 ? ' is-owned-gain' : '')
     : (gain >= 0.20 ? ' is-high-gain' : '');
   const row = element('li', `damage-row damage-attacker group-enemy pen-row${highlight}`);
-  const badge = element('span', 'damage-slot', attackerBadge(enemy.name));
-  badge.dataset.group = 'enemy';
+  const badge = championBadge(enemy.name);
   const name = element('span', 'damage-row-name', enemy.name);
   const tag = element('span', 'pen-resist', resist != null ? `${Math.round(resist)} ${resistCode}` : '—');
   if (resist != null) tag.dataset.school = school;
   name.append(tag);
+  if (resist != null && stats.reduction != null) name.append(element('small', null, `blocks ${percentOf(stats.reduction)}`));
 
   const bar = element('span', 'damage-row-bar');
   const split = element('span', 'damage-split');
@@ -717,9 +704,8 @@ function penEnemyRow(enemy, school, mode, isOwnedView, showOwnedSplit, bench, ma
   bar.append(split);
 
   const valueText = resist == null ? '—' : formatSignedPct(gain);
-  const subText = extra >= 10
-    ? `+${whole.format(extra)}`
-    : stats.reduction != null ? `${percentOf(stats.reduction)} red` : '';
+  if (enemy.effectiveHealth) name.append(element('small', 'extra-wide-only', `${(enemy.effectiveHealth / 1000).toFixed(1)}k to kill`));
+  const subText = extra >= 10 ? `+${whole.format(extra)}` : '';
   row.append(badge, name, element('span', 'damage-row-value', valueText),
     element('span', 'damage-row-share', subText), bar);
 
@@ -732,11 +718,12 @@ function penEnemyRow(enemy, school, mode, isOwnedView, showOwnedSplit, bench, ma
   }
 
   const tipParts = [enemy.name];
+  if (enemy.effectiveHealth) tipParts.push(`Takes ≈${whole.format(Math.round(enemy.effectiveHealth / 10) * 10)} of your damage to kill (${whole.format(enemy.maxHealth)} max Health)`);
   if (resist != null) {
     tipParts.push(`${Math.round(resist)} ${resistName}` +
       (stats.effectiveResist != null && Math.abs(stats.effectiveResist - resist) >= 0.5
-        ? ` (${Math.round(stats.effectiveResist)} eff · ${percentOf(stats.reduction)} reduced)`
-        : stats.reduction != null ? ` (${percentOf(stats.reduction)} reduced)` : ''));
+        ? ` (${Math.round(stats.effectiveResist)} after your pen, blocks ${percentOf(stats.reduction)})`
+        : stats.reduction != null ? ` (blocks ${percentOf(stats.reduction)})` : ''));
   }
   if (isOwnedView) {
     if (hasSplit) {
@@ -759,20 +746,9 @@ function penEnemyRow(enemy, school, mode, isOwnedView, showOwnedSplit, bench, ma
   if (enemy.dealt?.[school] > 0) {
     tipParts.push(`Your ${school} dmg: ${whole.format(enemy.dealt[school])}`);
   }
-  if (enemy.mitigated > 0) tipParts.push(`Mitigated: ${whole.format(enemy.mitigated)}`);
+  if (enemy.mitigated > 0) tipParts.push(`Blocked: ${whole.format(enemy.mitigated)}`);
   row.title = tipParts.join(' · ');
   return row;
-}
-
-// Finished games keep the last live advice, so word it as a look back.
-export function penetrationMessage(advice, live) {
-  if (!advice) return null;
-  const tone = advice.tone || 'warn';
-  if (live) return { tone, title: advice.title, text: advice.text };
-  const text = advice.text.replaceAll('adds +', 'added +').replaceAll(' right now', ' at the end').replace(' so far', '')
-    .replace(' equipped', ' was equipped').replace('what you lose with the item you sell', 'what selling an item would have cost');
-  if (advice.kind === 'full-build') return { tone, title: advice.title.replace('needs a swap', 'needed a swap'), text };
-  return { tone, title: advice.kind === 'owned' ? advice.title : `Final build · ${advice.title}`, text };
 }
 
 function purchaseTip(pen) {
@@ -801,14 +777,16 @@ function purchaseTip(pen) {
     }
     lines.push(`${option.name}  ${formatSignedPct(option.gain)}${details.length ? '  ·  ' + details.join(' · ') : ''}`);
   }
-  lines.push(`Pen alone ≈ +${whole.format(comparison.penEquivalent)} ${stat} · Full upgrade ≈ +${whole.format(equivalent)} ${stat}.`);
-  if (!alternatives[0].gold) lines.push(`Raw ${stat} uses the same gold at basic component prices.`);
+  // With almost no damage from attacks there is no amount of AD that would match.
+  const worth = [['Pen alone', comparison.penEquivalent], ['Full upgrade', equivalent]].filter(([, amount]) => Number.isFinite(amount));
+  if (worth.length) lines.push(`${worth.map(([label, amount]) => `${label} ≈ +${whole.format(amount)} ${stat}`).join(' · ')}.`);
+  if (!alternatives[0].gold) lines.push(`Raw ${/ (AD|AP)$/.exec(alternatives[0].name)?.[1] ?? stat} uses the same gold at basic component prices.`);
   if (topTarget) lines.push(`Penetration helps most against ${topTarget}.`);
-  lines.push('Same hits against current defenses. Spell scaling is approximate. Most item and rune effects only gain from penetration. Excludes healing reduction and utility.');
+  lines.push('Same hits, against the Armor and Magic Resist enemies usually reach in the next minutes. Spell scaling is approximate. Most item and rune effects only gain from penetration. Excludes healing reduction and utility.');
   if (pen.advice.kind === 'full-build') lines.push('Every slot holds a finished item, so the real gain is smaller than shown.');
-  if (pen.advice.kind === 'finish-first') lines.push('Your parts already cover at least half of the first item.');
-  if (pen.advice.kind === 'close') lines.push('The estimates are close or the winner depends on spell scaling.');
-  if (pen.advice.kind === 'tradeoff') lines.push('Value compares damage gained per gold left to spend.');
+  if (/^Finish /.test(pen.advice.title)) lines.push('Your parts already cover at least half of the first item.');
+  else if (pen.advice.kind !== 'full-build') lines.push('The order follows the damage gained for each gold you still have to spend.');
+  if (pen.advice.closeCall) lines.push('The two are close, so either one is fine.');
   return lines.join('\n');
 }
 
@@ -843,8 +821,11 @@ function renderPenetration(pen, state) {
   const hybrid = pen.primarySchool === 'hybrid';
   const firstHybrid = pen.defaultSchool === 'magic' ? 'magic' : 'physical';
   const secondHybrid = firstHybrid === 'magic' ? 'physical' : 'magic';
-  const school = hybrid ? (penView === 'flat' ? secondHybrid : firstHybrid) : pen.defaultSchool;
-  const mode = hybrid ? 'percent' : (penView === 'flat' ? 'flat' : 'percent');
+  // Only one % Armor Pen item fits a build. With Black Cleaver in it, Lethality is what is left to buy.
+  const view = penView || (!hybrid && pen.currentPen[pen.defaultSchool]?.slotTaken ? 'flat' : 'percent');
+  card.querySelector(`[name="penView"][value="${view}"]`).checked = true;
+  const school = hybrid ? (view === 'flat' ? secondHybrid : firstHybrid) : pen.defaultSchool;
+  const mode = hybrid || view !== 'flat' ? 'percent' : 'flat';
   const bench = pen.benchmarks[school];
   const curPen = pen.currentPen[school];
   const stats = pen.schools[school];
@@ -901,29 +882,29 @@ function renderPenetration(pen, state) {
     penSource = `with ${mode === 'flat' ? bench.flatLabel : bench.percentLabel} alone`;
   }
   const details = scaled
-    ? [`total dmg ${penSource}`,
-      `${formatSignedPct(headlineGain)} on ${schoolName} dmg (${percentOf(schoolShare)} of your damage)`]
-    : [`${schoolName} dmg ${penSource}`];
+    ? [`more damage ${penSource}`,
+      `${formatSignedPct(headlineGain)} on ${schoolName} damage, ${percentOf(schoolShare)} of what you deal`]
+    : [`more ${schoolName} damage ${penSource}`];
   if (stats.mitigated >= 100) {
-    details.push(`${whole.format(stats.mitigated)} mitigated (${percentOf(stats.mitigatedShare)})`);
+    details.push(`${resistLabel(school)} blocked ${whole.format(stats.mitigated)} (${percentOf(stats.mitigatedShare)})`);
   }
   if (headlineExtra >= 100) {
-    details.push(`+${whole.format(headlineExtra)} ${isOwnedView ? 'bonus' : 'est. extra'} dmg`);
+    details.push(isOwnedView ? `+${whole.format(headlineExtra)} damage so far` : `≈\u00a0+${whole.format(headlineExtra)} on what you dealt so far`);
   }
   if (hybrid && stats.flatPenGain >= 0.05) {
     details.push(`${bench.flatLabel}: ${formatSignedPct(stats.flatPenGain)}`);
   }
-  if (pen.gaps) details.push('partial coverage');
-  const rateText = details.join(' · ');
-  card.querySelector('.damage-rate').textContent = rateText.charAt(0).toUpperCase() + rateText.slice(1);
+  if (pen.gaps) details.push('a few hits may be missing');
+  card.querySelector('.damage-rate').textContent = joined(details);
 
-  const message = penetrationMessage(pen.advice, live);
+  const message = cardMessage(state, 'offense', penetrationMessage(pen.advice, live));
   if (message) {
     adviceBox.classList.remove('hidden');
     adviceBox.title = purchaseTip(pen);
     adviceBox.dataset.tone = message.tone;
     card.querySelector('.damage-pen-advice-title').textContent = message.title;
     card.querySelector('.damage-pen-advice-text').textContent = message.text;
+    card.querySelector('.damage-pen-advice-detail').textContent = message.detail ?? '';
   } else {
     adviceBox.classList.add('hidden');
   }
@@ -942,8 +923,8 @@ function renderPenetration(pen, state) {
     secondaryLegend.classList.add('hidden');
   }
   card.querySelector('.pen-legend-note').textContent = isOwnedView
-    ? `Rows = +% ${schoolName} dmg · right = bonus dmg from your pen`
-    : `Rows = +% ${schoolName} dmg · right = est. extra dmg (or % reduced)`;
+    ? `+% ${schoolName} damage from your pen · right: bonus damage so far`
+    : `+% ${schoolName} damage it would add · right: on what you dealt so far`;
 
   const sorted = [...enemies].sort((a, b) =>
     (b.dealt?.[school] || 0) - (a.dealt?.[school] || 0) ||
@@ -953,7 +934,7 @@ function renderPenetration(pen, state) {
     return isOwnedView ? s.currentBoost : mode === 'flat' ? s.flatPenGain : s.pctPenGain;
   });
   const maxGain = Math.max(0.05, ...gains);
-  list.replaceChildren(...sorted.map((enemy) => penEnemyRow(enemy, school, mode, isOwnedView, showOwnedSplit, bench, maxGain)));
+  morphChildren(list, sorted.map((enemy) => penEnemyRow(enemy, school, mode, isOwnedView, showOwnedSplit, bench, maxGain)));
   empty.classList.add('hidden');
 }
 
@@ -963,11 +944,12 @@ const GOLD_SOURCES = {
   live: ['Live estimate', 'Live gold estimated from passive income, CS, kills, assists, objectives and visible items. Your own gold is tracked directly.']
 };
 
-function signedGold(diff) {
-  if (diff == null) return '';
-  const rounded = Math.round(diff);
-  if (rounded === 0) return '0';
-  return `${rounded > 0 ? '+' : '−'}${whole.format(Math.abs(rounded))}`;
+// Smaller leads than this are within the error of an estimate, so they get no colour.
+const LANE_NOISE = 150;
+const TEAM_NOISE = 300;
+function goldDiff(diff, estimated, noise) {
+  const unsure = estimated && Math.abs(diff) < noise;
+  return { text: diff === 0 ? 'Even' : `${unsure ? '≈ ' : ''}${signedGold(diff)}`, tone: unsure || diff === 0 ? 'even' : diff > 0 ? 'ahead' : 'behind' };
 }
 
 function goldPlayerTitle(player) {
@@ -977,37 +959,47 @@ function goldPlayerTitle(player) {
     parts.push(`${whole.format(player.confirmedGold)} confirmed + ${player.estimated ? '≈ ' : ''}${whole.format(player.liveGold)} live`);
   }
   if (player.itemGold != null) parts.push(`Items ${whole.format(player.itemGold)}`);
-  if (player.unspent != null) parts.push(`${player.you ? 'Unspent' : 'Est. unspent'} ${whole.format(player.unspent)}`);
-  if (player.cs != null) parts.push(`${whole.format(player.cs)} CS`);
+  if (player.unspent != null) parts.push(`${player.you ? 'Unspent' : 'Est. unspent'} ${unspentGold(player)}`);
+  if (player.cs != null) parts.push(`${player.csPartial ? 'at least ' : ''}${whole.format(player.cs)} CS`);
   if ([player.kills, player.deaths, player.assists].every((value) => Number.isInteger(value))) {
     parts.push(`${player.kills}/${player.deaths}/${player.assists}`);
   }
   return parts.join(' · ');
 }
 
-function goldSideNode(player, side) {
+// Late in ARAM an opponent's unspent gold is a rough guess.
+const unspentGold = (player) => `${player.unspentRough ? '≈ ' : ''}${whole.format(player.unspent)}${player.unspentRough ? ' (rough)' : ''}`;
+
+function goldSideNode(player, side, hasLanes) {
   const box = element('div', `gold-side ${side}${player?.you ? ' is-you' : ''}${!player ? ' is-empty' : ''}`);
   if (!player) return box;
   box.title = goldPlayerTitle(player);
-  const badge = element('span', 'damage-slot gold-badge', attackerBadge(player.name));
-  badge.dataset.group = 'enemy';
+  const badge = championBadge(player.name, 'damage-slot gold-badge');
   const name = element('span', 'gold-name', player.name);
   if (player.you) name.append(element('span', 'damage-you', 'You'));
+  // With CS next to it there is only room for the number. The line above says what it is.
+  const showCs = hasLanes && player.cs != null;
+  const notes = [player.unspent != null && `${player.unspentRough ? '≈ ' : ''}${short(player.unspent)}${showCs ? 'g' : ' unspent'}`,
+    showCs && `${player.csPartial ? '≥ ' : ''}${whole.format(player.cs)} CS`].filter(Boolean).join(' · ');
+  if (notes) name.append(element('small', 'gold-note', notes));
   const value = element('span', 'gold-value', `${player.estimated ? '≈' : ''}${whole.format(player.gold)}`);
   if (side === 'ally') box.append(badge, name, value);
   else box.append(value, name, badge);
   return box;
 }
 
-function goldMatchupRow(matchup, compact) {
+function goldMatchupRow(matchup, compact, hasLanes) {
   const row = element('li', `gold-row${matchup.isYou ? ' is-you' : ''}${compact ? ' is-compact' : ''}`);
   const center = element('div', 'gold-center');
   if (matchup.laneLabel) center.append(element('span', 'gold-lane', matchup.laneLabel));
   const diffValue = matchup.diff;
   if (diffValue != null) {
-    const diff = element('span', 'gold-diff', signedGold(diffValue));
-    diff.dataset.tone = diffValue > 0 ? 'ahead' : diffValue < 0 ? 'behind' : 'even';
+    const { text, tone } = goldDiff(diffValue, matchup.ally?.estimated || matchup.enemy?.estimated, LANE_NOISE);
+    const diff = element('span', 'gold-diff', text);
+    // Without lanes the two are only equally high in their teams, not opponents.
+    diff.dataset.tone = hasLanes ? tone : 'even';
     center.append(diff);
+    if (!hasLanes) center.title = `Both teams are sorted by gold. This is the difference between the two players at ${matchup.laneLabel}, not a lane.`;
   }
   const allyGold = Math.max(0, matchup.ally?.gold || 0);
   const enemyGold = Math.max(0, matchup.enemy?.gold || 0);
@@ -1020,14 +1012,14 @@ function goldMatchupRow(matchup, compact) {
   enemyFill.dataset.side = 'enemy';
   enemyFill.style.width = `${sum > 0 ? (enemyGold / sum) * 100 : 50}%`;
   bar.append(allyFill, enemyFill);
-  row.append(goldSideNode(matchup.ally, 'ally'), center, goldSideNode(matchup.enemy, 'enemy'), bar);
+  row.append(goldSideNode(matchup.ally, 'ally', hasLanes), center, goldSideNode(matchup.enemy, 'enemy', hasLanes), bar);
   if (compact) {
     const subParts = [];
     if (matchup.ally?.itemGold != null) {
-      subParts.push(`Your items ${whole.format(matchup.ally.itemGold)}${matchup.ally.unspent != null ? ` · Unspent ${whole.format(matchup.ally.unspent)}` : ''}`);
+      subParts.push(`Your items ${whole.format(matchup.ally.itemGold)}${matchup.ally.unspent != null ? ` · Unspent ${unspentGold(matchup.ally)}` : ''}`);
     }
     if (matchup.enemy?.itemGold != null) {
-      subParts.push(`Opp items ${whole.format(matchup.enemy.itemGold)}${matchup.enemy.unspent != null ? ` · Est. unspent ${whole.format(matchup.enemy.unspent)}` : ''}`);
+      subParts.push(`Their items ${whole.format(matchup.enemy.itemGold)}${matchup.enemy.unspent != null ? ` · Est. unspent ${unspentGold(matchup.enemy)}` : ''}`);
     }
     if (subParts.length) row.append(element('small', 'gold-compact-detail', subParts.join(' · ')));
   }
@@ -1076,9 +1068,9 @@ function renderGold(gold, state) {
   card.querySelector('.gold-enemy-total').textContent = enemyGroup ? `${enemyEstimated ? '≈ ' : ''}${whole.format(enemyTotal)}` : '—';
   const diffNode = card.querySelector('.gold-team-diff');
   if (enemyGroup) {
-    const diff = allyTotal - enemyTotal;
-    diffNode.textContent = diff === 0 ? 'Even' : signedGold(diff);
-    diffNode.dataset.tone = diff > 0 ? 'ahead' : diff < 0 ? 'behind' : 'even';
+    const { text, tone } = goldDiff(allyTotal - enemyTotal, allyEstimated || enemyEstimated, TEAM_NOISE);
+    diffNode.textContent = text;
+    diffNode.dataset.tone = tone;
   } else {
     diffNode.textContent = '';
     diffNode.dataset.tone = 'even';
@@ -1094,49 +1086,61 @@ function renderGold(gold, state) {
   if (final) details.push('Final total gold');
   else if (liveOnly) details.push('Estimated live');
   else if (Number.isFinite(gold.gameTime)) {
-    details.push(gold.liveSince != null ? `Confirmed to ${clock(gold.gameTime)}, estimated since` : `As of ${clock(gold.gameTime)}`);
+    details.push(gold.liveSince != null ? `Exact until ${clock(gold.gameTime)}, estimated since` : `As of ${clock(gold.gameTime)}`);
   }
   if (!final && me?.unspent != null) details.push(`Your unspent: ${whole.format(me.unspent)}`);
+  const richest = [...(enemyGroup?.players || [])].sort((a, b) => b.gold - a.gold)[0];
+  if (richest?.gold > 0 && enemyGroup.players.length > 1) details.push(`Richest enemy: ${richest.name} ${richest.estimated ? '≈\u00a0' : ''}${whole.format(richest.gold)}`);
   card.querySelector('.gold-meta').textContent = details.join(' · ');
 
-  const { rows } = pairGoldMatchups(teams);
+  const { rows, hasLanes } = pairGoldMatchups(teams);
+  if (hasLanes && !final) card.querySelector('.gold-meta').append(element('span', 'gold-note', ' · Next to the names: unspent gold and CS'));
+  const views = hasLanes
+    ? { team: 'Compare every opposing lane side by side, plus the total team gold bar.', compact: 'Keep the team gold bar on top and show only you against your lane opponent.' }
+    : { team: 'Both teams sorted by gold, plus the total team gold bar.', compact: 'Keep the team gold bar on top and show only you and the enemy at your place in their team.' };
+  for (const option of card.querySelectorAll('[name="goldView"]')) {
+    option.closest('label').title = views[option.value];
+    option.setAttribute('aria-description', views[option.value]);
+  }
   const compact = goldView === 'compact';
   const visible = compact ? [rows.find((row) => row.isYou) || rows[0]].filter(Boolean) : rows;
-  list.replaceChildren(...visible.map((row) => goldMatchupRow(row, compact)));
+  morphChildren(list, visible.map((row) => goldMatchupRow(row, compact, hasLanes)));
   empty.classList.add('hidden');
 }
 
-// Every open recommendation in one place at the top, so a glance is enough
-// mid-game. Advice that is already covered stays on its own card.
+// The strip on top, so a glance is enough mid-game.
 function renderAdvice(state) {
   const box = get('damageAdvice');
   if (!box) return;
-  const live = !!state?.busy;
-  const pen = penetrationMessage(state?.penetration?.advice, live);
-  const items = [
-    ['damageHealing', antiHealMessage(state?.healing?.antiHeal, live), 'healing'],
-    ['damageHealing', antiShieldMessage(state?.healing?.antiShield, live), 'shields'],
-    ['damagePen', pen && { ...pen, tip: purchaseTip(state.penetration) }]
-  ].filter(([, message]) => message && message.tone !== 'ok');
-  // Rebuilt only when the advice changes, so a click is never lost to a refresh.
-  const signature = JSON.stringify(items);
-  if (signature === lastAdvice) return;
-  lastAdvice = signature;
+  const items = openAdvice(state, { tip: purchaseTip(state?.penetration) });
   box.classList.toggle('hidden', !items.length);
-  box.replaceChildren(...items.map(([cardId, message, view]) => {
+  // Updated in place, so a click is never lost to a refresh.
+  morphChildren(box, items.map((message) => {
     const item = element('button', 'damage-advice-item');
     item.type = 'button';
-    item.dataset.card = cardId;
-    if (view) item.dataset.view = view;
+    item.dataset.card = message.card;
+    if (message.view) item.dataset.view = message.view;
     item.dataset.tone = message.tone;
     item.title = message.tip || 'Show this card';
-    item.append(element('strong', null, message.title), element('span', null, message.text));
+    const icon = element('span', 'damage-advice-icon', message.glyph);
+    showItemIcon(icon, message.buy?.id);
+    const body = element('span', 'damage-advice-body');
+    body.append(element('strong', null, message.title), element('span', null, message.text));
+    item.append(icon, body);
     return item;
   }));
 }
 
+// When dragon, Baron and inhibitors are back.
+function renderObjectives(state) {
+  const box = get('damageObjectives');
+  const nodes = objectiveNodes(state);
+  box.classList.toggle('hidden', !nodes.length);
+  morphChildren(box, nodes);
+}
+
 const RANK_FORMATS = {
-  ratio: (value, stat) => value.toLocaleString(undefined, { minimumFractionDigits: stat.digits, maximumFractionDigits: stat.digits }),
+  ratio: (value, stat) => value.toLocaleString('en-US', { minimumFractionDigits: stat.digits, maximumFractionDigits: stat.digits }),
   percent: (value) => percent.format(value),
   signed: (value) => signedGold(value),
   whole: (value) => whole.format(value)
@@ -1171,11 +1175,10 @@ function renderRank(state) {
   card.querySelector('.damage-rate').title = stat.title;
   const values = stat.rows.map((row) => Math.abs(row.value));
   const top = Math.max(0, ...values);
-  card.querySelector('.damage-breakdown').replaceChildren(...stat.rows.map((player) => {
+  morphChildren(card.querySelector('.damage-breakdown'), stat.rows.map((player) => {
     const behind = stat.format === 'signed' && player.value < 0;
     const row = element('li', `damage-row damage-team-row group-${behind ? 'enemy' : 'ally'}${player.you ? ' is-you' : ''}`);
-    const badge = element('span', 'damage-slot', attackerBadge(player.name));
-    badge.dataset.group = 'enemy';
+    const badge = championBadge(player.name);
     const name = element('span', 'damage-row-name', player.name);
     if (player.you) name.append(element('span', 'damage-you', 'You'));
     if (player.detail) name.append(element('small', null, player.detail));
@@ -1212,7 +1215,8 @@ function renderStatus(state, view) {
   get('damageGameTime').textContent = gameTime == null ? '' : clock(gameTime);
   const toggle = get('damageToggle');
   const stopping = ['stopping', 'converting'].includes(state.state);
-  toggle.textContent = state.busy ? (stopping ? 'Stopping…' : 'Stop tracking') : 'Start tracking';
+  toggle.textContent = state.busy ? (stopping ? 'Stopping…' : 'Stop') : 'Start tracking';
+  toggle.title = state.busy ? 'Stop tracking' : '';
   toggle.classList.toggle('primary', !state.busy);
   toggle.classList.toggle('danger', !!state.busy);
   toggle.disabled = stopping || actionPending === 'damageToggle';
@@ -1238,32 +1242,76 @@ function render(recordingState) {
   renderStatus(recording, state);
   // Skip DOM work when the meter has not changed since the last refresh.
   const signature = JSON.stringify(state);
-  if (signature === lastRendered) return;
+  if (signature === lastRendered && !iconsDue()) return;
   lastRendered = signature;
   const meter = state.meter;
+  // Games that lost a handful of packets still matched League's final totals.
+  const lossy = meter?.missed >= LOSSY_PACKETS;
   const coverage = meter
-    ? [meter.targetScope, meter.partial && `tracked from ${clock(meter.startedAt)}`, meter.gaps && 'partial coverage',
-      meter.missed && `${whole.format(meter.missed)} missing ${meter.missed === 1 ? 'packet' : 'packets'}`].filter(Boolean).join(' · ')
+    ? [meter.partial && `tracked from ${clock(meter.startedAt)}`, meter.gaps && (lossy ? 'some hits are missing' : 'a few hits may be missing'),
+      meter.missed && `${whole.format(meter.missed)} lost ${meter.missed === 1 ? 'packet' : 'packets'}`].filter(Boolean).join(' · ')
     : state.meterStatus || (state.busy ? 'Waiting for game data.' : 'Start tracking to see your live stats.');
   get('damageCoverage').textContent = coverage.charAt(0).toUpperCase() + coverage.slice(1);
-  get('damageCoverage').classList.toggle('warn', !!(meter?.partial || meter?.gaps));
+  get('damageCoverage').classList.toggle('warn', !!(meter?.partial || lossy));
+  if (layoutView === 'compact') {
+    renderCompact(state);
+    return;
+  }
   const matchTotal = state.matchTotals?.[targetScope];
   renderCard('damageTotal', matchTotal ?? meter?.total);
   renderTeam(state.team, state);
   renderHealing(state.healing, state);
+  renderDefense(get('damageDefense'), state);
   renderPenetration(state.penetration, state);
   renderFight(meter);
   renderParties('damageTaken', state.incoming, state.incoming?.attackers, { champions: true });
-  renderParties('damageDealt', state.dealt, state.dealt?.targets);
+  renderParties('damageDealt', state.dealt, state.dealt?.targets, { toKill: new Map((state.penetration?.enemies || []).map((enemy) => [enemy.name, enemy.effectiveHealth])) });
   renderGold(state.gold, state);
   renderRank(state);
   renderAdvice(state);
+  renderObjectives(state);
+}
+
+function renderCompact(state) {
+  const decisions = openAdvice(state, { compact: true, tip: purchaseTip(state?.penetration) });
+  // The first line says why there are no numbers. With advice in its place, the line under the toolbar does.
+  get('damageCoverage').classList.toggle('is-reason', !state?.meter && !!state?.meterStatus && decisions.length > 0);
+  renderGlance(get('damageGlance'), state, { decisions, live: !!state?.busy });
+}
+
+// The Compact view picks its boards by the size of the window.
+function watchGlanceSize() {
+  new ResizeObserver(() => { if (layoutView === 'compact' && lastState) renderCompact(lastState); }).observe(get('damageGlance'));
+}
+
+// Compact and Detailed show the same game. Only the visible one is drawn.
+function setLayoutView(view) {
+  layoutView = view === 'compact' ? 'compact' : 'detailed';
+  const compact = layoutView === 'compact';
+  get('damageTabPanel').dataset.view = layoutView;
+  get('damageGlance').classList.toggle('hidden', !compact);
+  for (const option of document.querySelectorAll('[name="damageLayout"]')) option.checked = option.value === layoutView;
+  // The window may have changed size since the cards were last visible.
+  if (!compact) fitColumns();
+  lastRendered = '';
+  if (recording) render(recording);
+  if (targetScope === 'all') void refresh();
 }
 
 function renderFight(meter) {
   const recap = meter?.deathRecap;
-  const fight = recap ?? meter?.fights.at(-1);
+  // A poke you did not answer does not wipe the last real fight.
+  const fight = recap ?? fightToShow(meter?.fights);
   renderCard('damageFight', fight, { recap: !!recap, live: !recap && !!fight?.active });
+  // Games saved before this was tracked have no received damage per fight.
+  const box = get('damageFight').querySelector('.fight-taken');
+  const attackers = (fight?.taken?.attackers || []).filter((attacker) => attacker.amount > 0).sort((a, b) => b.amount - a.amount);
+  box.classList.toggle('hidden', !attackers.length);
+  if (!attackers.length) return;
+  box.querySelector('.fight-taken-title').textContent = recap ? 'Who hit you before you died' : 'Who hit you';
+  box.querySelector('b').textContent = whole.format(fight.taken.total);
+  morphChildren(box.querySelector('.damage-breakdown'), attackers.slice(0, FIGHT_ATTACKERS)
+    .map((attacker) => partyRow(attacker, attackers[0].amount, fight.taken.total)));
 }
 
 function renderHistory(games) {
@@ -1294,15 +1342,24 @@ function renderHistory(games) {
   }
 }
 
+// Compact counts damage to champions. The switch for all targets belongs to the cards.
+const scope = () => layoutView === 'compact' ? 'champion' : targetScope;
+
+function selectSaved(id) {
+  savedId = id;
+  // Compact has no game picker, except while an old game is on screen.
+  get('damageTabPanel').classList.toggle('has-saved', !!id);
+}
+
 async function refresh() {
   if (!panelActive) return;
   if (pending) { refreshQueued = true; return; }
   pending = true;
-  const requestedScope = targetScope;
+  const requestedScope = scope();
   const requestedId = savedId;
   try {
     const state = await window.api.getDamageStatus(requestedScope, requestedId);
-    if (requestedScope === targetScope && requestedId === savedId) render(state);
+    if (requestedScope === scope() && requestedId === savedId) render(state);
     if (state.historyRevision !== historyRevision) {
       renderHistory(await window.api.getDamageHistory());
       historyRevision = state.historyRevision;
@@ -1325,6 +1382,7 @@ function refreshDamageSelection({ changingGame = false } = {}) {
   renderCard('damageTotal');
   renderTeam(changingGame ? null : lastState?.team, changingGame ? null : lastState);
   renderHealing(changingGame ? null : lastState?.healing, changingGame ? null : lastState);
+  renderDefense(get('damageDefense'), changingGame ? null : lastState);
   renderPenetration(changingGame ? null : lastState?.penetration, changingGame ? null : lastState);
   renderFight();
   renderParties('damageTaken', null, null, { champions: true });
@@ -1332,10 +1390,11 @@ function refreshDamageSelection({ changingGame = false } = {}) {
   renderGold(changingGame ? null : lastState?.gold, changingGame ? null : lastState);
   renderRank(changingGame ? null : lastState);
   renderAdvice(changingGame ? null : lastState);
+  renderObjectives(changingGame ? null : lastState);
   void refresh();
 }
 
-export const CARD_IDS = ['damageTotal', 'damageFight', 'damageTeam', 'damageGold', 'damageHealing', 'damagePen', 'damageTaken', 'damageDealt', 'damageRank'];
+export const CARD_IDS = ['damageTotal', 'damageFight', 'damageTeam', 'damageGold', 'damageHealing', 'damageDefense', 'damagePen', 'damageTaken', 'damageDealt', 'damageRank'];
 
 // A saved card order, with cards it does not know placed after the nearest
 // card that comes before them by default.
@@ -1348,18 +1407,74 @@ export function mergeCardOrder(saved, defaults) {
   });
   return order;
 }
-const cards = () => [...document.querySelectorAll('#damageTabPanel > .damage-card')];
+const cards = () => [...document.querySelectorAll('#damageCards .damage-card')];
 
-function saveCardOrder() {
-  try { localStorage.setItem('damageCardOrder', JSON.stringify(cards().map((card) => card.id))); } catch { /* Storage unavailable. */ }
+// Default arrangement per column count. Your own numbers and what hits you sit
+// on the left, both teams on the right. The columns are close to equally tall.
+export const DEFAULT_COLUMNS = {
+  1: [CARD_IDS],
+  2: [['damageTotal', 'damageTaken', 'damageDefense', 'damagePen', 'damageDealt', 'damageFight'],
+    ['damageTeam', 'damageGold', 'damageHealing', 'damageRank']],
+  3: [['damageTotal', 'damageFight', 'damageDealt', 'damageRank'], ['damageTaken', 'damageDefense', 'damagePen', 'damageGold'],
+    ['damageTeam', 'damageHealing']],
+  4: [['damageTotal', 'damageFight', 'damageDealt'], ['damageTaken', 'damageDefense', 'damagePen'], ['damageTeam', 'damageRank'],
+    ['damageGold', 'damageHealing']]
+};
+// Rough card heights, for spreading a reordered list over several columns.
+const CARD_WEIGHTS = { damageTotal: 35, damageFight: 33, damageTeam: 59, damageGold: 33, damageHealing: 64,
+  damageDefense: 40, damagePen: 44, damageTaken: 48, damageDealt: 32, damageRank: 36 };
+const COLLAPSED_WEIGHT = 13;
+// Arrangements used since the start, so a card is where it was when a window size comes back.
+let arranged = {};
+let columns = 0;
+let savedOrder = null;
+let savedColumns = {};
+
+function store(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Storage unavailable. */ }
 }
 
-function moveCard(card, step) {
-  const list = cards();
-  const neighbor = list[list.indexOf(card) + step];
-  if (!neighbor) return;
-  if (step < 0) neighbor.before(card);
-  else neighbor.after(card);
+// Every column count keeps its own arrangement, so the wide window on the
+// second screen and the small one do not disturb each other.
+function saveCardOrder() {
+  const lists = [...document.querySelectorAll('#damageCards > .damage-col')]
+    .map((column) => [...column.children].map((card) => card.id));
+  savedColumns = { ...savedColumns, [lists.length]: lists };
+  // The single column is the base for every width without its own arrangement.
+  arranged = lists.length === 1 ? {} : { ...arranged, [lists.length]: lists };
+  store('damageCardColumns', savedColumns);
+  if (lists.length === 1) store('damageCardOrder', savedOrder = lists[0]);
+}
+
+function layoutCards(count) {
+  columns = count;
+  // A collapsed card only shows its summary, and a card without data takes no room.
+  const weights = Object.fromEntries(Object.entries(CARD_WEIGHTS).map(([id, weight]) =>
+    [id, id === 'damageDefense' && !lastState?.defense ? 0 : collapsedCards.has(id) ? Math.min(weight, COLLAPSED_WEIGHT) : weight]));
+  const lists = arranged[count] ??= columnsFor(count, { defaults: DEFAULT_COLUMNS, saved: savedColumns, order: savedOrder, weights });
+  get('damageCards').replaceChildren(...lists.map((ids) => {
+    const column = element('div', 'damage-col');
+    column.append(...ids.map(get));
+    return column;
+  }));
+}
+
+function fitColumns() {
+  const count = columnCount(get('damageCards').clientWidth);
+  if (get('damageCards').clientWidth && count !== columns) layoutCards(count);
+}
+
+// Up and down stay in the column. Left and right change it.
+function moveCard(card, key) {
+  if (key === 'ArrowUp') card.previousElementSibling?.before(card);
+  else if (key === 'ArrowDown') card.nextElementSibling?.after(card);
+  else {
+    const column = card.parentElement;
+    const target = key === 'ArrowLeft' ? column.previousElementSibling : column.nextElementSibling;
+    if (!target) return;
+    const place = [...column.children].indexOf(card);
+    target.insertBefore(card, target.children[place] ?? null);
+  }
   saveCardOrder();
 }
 
@@ -1412,30 +1527,38 @@ function setAllCardsCollapsed(collapsed) {
 function setupCardOrder() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('damageCardOrder')); } catch { /* Storage unavailable. */ }
-  const about = document.querySelector('#damageTabPanel > .damage-about');
   // Cards added after the order was saved go after the card they follow by default.
-  if (Array.isArray(saved)) {
-    for (const id of mergeCardOrder(saved, CARD_IDS)) about.before(get(id));
-  }
+  savedOrder = Array.isArray(saved) ? mergeCardOrder(saved, CARD_IDS) : null;
+  try { savedColumns = JSON.parse(localStorage.getItem('damageCardColumns')) || {}; } catch { savedColumns = {}; }
   let savedCollapsed = null;
   try { savedCollapsed = JSON.parse(localStorage.getItem('damageCollapsedCards')); } catch { /* Storage unavailable. */ }
   for (const id of normalizeCollapsedCards(savedCollapsed, CARD_IDS)) collapsedCards.add(id);
-
+  const box = get('damageCards');
   let dragged = null;
+  layoutCards(columnCount(box.clientWidth));
+  // Only a new column count moves cards. Live data never does.
+  new ResizeObserver(() => { if (!dragged) fitColumns(); }).observe(box);
+
   const panel = get('damageTabPanel');
-  panel.addEventListener('dragover', (event) => { if (dragged) event.preventDefault(); });
+  panel.addEventListener('dragover', (event) => {
+    if (!dragged) return;
+    event.preventDefault();
+    // The free space below a column takes the card at its end.
+    const column = event.target.closest?.('.damage-col');
+    if (column && event.target === column && column.lastElementChild !== dragged) column.append(dragged);
+  });
   panel.addEventListener('drop', (event) => { if (dragged) event.preventDefault(); });
   for (const card of cards()) {
     const head = card.querySelector('.damage-card-head');
     const title = head.querySelector('h3').textContent;
     const grip = element('button', 'damage-grip');
     grip.type = 'button';
-    grip.title = 'Drag to reorder. Arrow keys move the card.';
+    grip.title = 'Drag to move. Arrow keys work too.';
     grip.setAttribute('aria-label', `Move the ${title} card`);
     grip.addEventListener('keydown', (event) => {
-      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       event.preventDefault();
-      moveCard(card, event.key === 'ArrowUp' ? -1 : 1);
+      moveCard(card, event.key);
       grip.focus();
     });
     const toggle = element('button', 'damage-collapse');
@@ -1504,22 +1627,25 @@ export function setDamagePanelActive(active) {
         const history = get('damageHistory');
         history.value = '';
         history.title = history.selectedOptions[0]?.textContent || '';
-        savedId = '';
+        selectSaved('');
         renderHistory(historyGames);
       }
     });
     bind('damageFolder', () => window.api.openDamageFolder(recording?.viewId));
     get('damageHistory').addEventListener('change', (event) => {
-      savedId = event.target.value;
+      selectSaved(event.target.value);
       renderHistory(historyGames);
       refreshDamageSelection({ changingGame: true });
     });
     get('damageRecording').addEventListener('change', (event) => {
-      savedId = event.target.value;
+      selectSaved(event.target.value);
       refreshDamageSelection({ changingGame: true });
     });
     setupCardOrder();
-    for (const more of document.querySelectorAll('#damageTabPanel .damage-more')) {
+    watchGlanceSize();
+    // Portraits arrive a moment after the numbers.
+    onIcons(() => { lastRendered = ''; if (recording && panelActive) render(recording); });
+    for (const more of document.querySelectorAll('#damageCards .damage-more')) {
       const id = more.closest('.damage-card').id;
       more.addEventListener('click', () => {
         if (!expandedCards.delete(id)) expandedCards.add(id);
@@ -1559,10 +1685,10 @@ export function setDamagePanelActive(active) {
         renderHealing(lastState?.healing, lastState);
       });
     }
-    try { penView = localStorage.getItem('penView') === 'flat' ? 'flat' : 'percent'; } catch { /* Use default. */ }
+    try { penView = ['flat', 'percent'].find((view) => view === localStorage.getItem('penView')) || ''; } catch { /* Follow the build. */ }
     for (const option of document.querySelectorAll('[name="penView"]')) {
       option.setAttribute('aria-description', option.closest('label').title);
-      option.checked = option.value === penView;
+      option.checked = option.value === (penView || 'percent');
       option.addEventListener('change', () => {
         if (!option.checked) return;
         penView = option.value;
@@ -1570,6 +1696,11 @@ export function setDamagePanelActive(active) {
         renderPenetration(lastState?.penetration, lastState);
       });
     }
+    const healSources = get('damageHealing').querySelector('.heal-sources');
+    try { healSources.open = localStorage.getItem('healSources') === 'open'; } catch { /* Stay folded. */ }
+    healSources.addEventListener('toggle', () => {
+      try { localStorage.setItem('healSources', healSources.open ? 'open' : 'closed'); } catch { /* Session preference still applies. */ }
+    });
     try {
       const saved = localStorage.getItem('rankView');
       if (RANK_STATS.some((stat) => stat.id === saved)) rankView = saved;
@@ -1595,11 +1726,22 @@ export function setDamagePanelActive(active) {
       label.append(option, text);
       return label;
     }));
+    try { setLayoutView(localStorage.getItem('damageLayout')); } catch { setLayoutView('detailed'); }
+    for (const option of document.querySelectorAll('[name="damageLayout"]')) {
+      option.setAttribute('aria-description', option.closest('label').title);
+      option.addEventListener('change', () => {
+        if (!option.checked) return;
+        setLayoutView(option.value);
+        try { localStorage.setItem('damageLayout', layoutView); } catch { /* Session preference still applies. */ }
+      });
+    }
     // An advice line opens its card.
-    get('damageAdvice').addEventListener('click', (event) => {
-      const item = event.target.closest('.damage-advice-item');
+    const openCard = (event) => {
+      const item = event.target.closest('.damage-advice-item, .glance-step[data-card]');
       const card = get(item?.dataset.card);
       if (!card) return;
+      // A look at one card is not a new preference, so the choice is not saved.
+      if (layoutView === 'compact') setLayoutView('detailed');
       if (collapsedCards.has(card.id)) setCardCollapsed(card.id, false);
       // Serpent's Fang advice opens the Shields view of the Healing card.
       const view = card.querySelector(`[name="healingView"][value="${item.dataset.view}"]`);
@@ -1608,7 +1750,9 @@ export function setDamagePanelActive(active) {
         view.dispatchEvent(new Event('change'));
       }
       card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
+    };
+    get('damageAdvice').addEventListener('click', openCard);
+    get('damageGlance').addEventListener('click', openCard);
     for (const option of document.querySelectorAll('[name="damageTargets"]')) {
       option.checked = option.value === targetScope;
       option.addEventListener('change', () => {

@@ -290,8 +290,8 @@ function groupTeams(players, myTeam) {
   return teams;
 }
 
-// These two measurements cover disjoint players on a given kill. A killer's
-// final hit has no verified school. Only the assists have a three-way split.
+// These two measurements cover disjoint players on a given kill. The killer's
+// part has no verified school. Only the assists have a three-way split.
 export function teamFromTakedowns(live, roster, playerId) {
   if (!live?.takedowns?.size || live.ownerConflict || !roster?.length) return null;
   const byModel = new Map();
@@ -308,10 +308,12 @@ export function teamFromTakedowns(live, roster, playerId) {
     const victimTeam = teamCode(byModel.get(live.heroes.get(hit.targetId))?.team);
     if (!team || !victimTeam || team === victimTeam) continue;
     const row = totals.get(hit.sourceId) ?? { name: source.championName?.slice(0, 40) || 'Unidentified champion', team, you: isPlayer(source, playerId),
-      finalHits: 0, physical: 0, magic: 0, true: 0, total: 0 };
+      finalHits: 0, onKills: 0, physical: 0, magic: 0, true: 0, total: 0 };
     row.finalHits += hit.finalHits;
+    row.onKills += hit.onKills;
+    if (hit.estimated) row.estimated = true;
     for (const type of SCHOOLS) row[type] += hit[type];
-    row.total = row.finalHits + row.physical + row.magic + row.true;
+    row.total = row.onKills + row.physical + row.magic + row.true;
     totals.set(hit.sourceId, row);
   }
   return totals.size ? groupTeams([...totals.values()], myTeam) : null;
@@ -326,12 +328,12 @@ function withLiveScores(row, player) {
   return row;
 }
 
-// Champion damage since the spectator totals, from the live estimate. The
-// part from the local hit stream is exact. The rest is estimated.
+// Champion damage dealt and taken since the spectator totals, from the live
+// estimate. The part from the local hit stream is exact. The rest is estimated.
 function liveDamage(live, id) {
   const amount = live?.get(id);
-  if (!amount || !(amount.champion > 0)) return null;
-  return { champion: amount.champion, estimated: Math.max(0, amount.champion - amount.exact) };
+  if (!amount || !(amount.champion > 0 || amount.taken > 0)) return null;
+  return { champion: amount.champion, estimated: Math.max(0, amount.champion - amount.exact), taken: amount.taken || 0 };
 }
 
 // Latest spectator keyframe as named teams, with the team of the local player first.

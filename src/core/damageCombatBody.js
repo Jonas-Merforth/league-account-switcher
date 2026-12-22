@@ -33,7 +33,12 @@ function decodeSupport(owner, schema, kind, vector, decodeByte, {
     const body = decodeBody(vector, decodeByte, reverse);
     const targetId = body.readUInt32LE(4);
     const amount = body.readFloatLE(24);
-    return owner && targetId && Number.isFinite(amount) && amount > 0 ? { support: 'heal', sourceId: owner, targetId, amount } : null;
+    if (!owner || !targetId || !Number.isFinite(amount) || !(amount > 0)) return null;
+    // What healed: the spell that started it, the script that ran, the effect
+    // it set off, and the kind of heal. Checked on 16.22 to 16.24. The kind
+    // has two bytes. The two after it can hold leftovers from other events.
+    const cause = { root: body.readUInt32LE(28), script: body.readUInt32LE(8), effect: body.readUInt32LE(40), kind: body.readUInt16LE(48) };
+    return { support: 'heal', sourceId: owner, targetId, amount, cause };
   }
   if (schema === SHIELD_SCHEMA && (kind === shieldReceivedKind || kind === shieldGrantedKind) && vector.length === SHIELD_EVENT_BYTES) {
     const body = decodeBody(vector, decodeByte, reverse);
@@ -95,6 +100,9 @@ export function decodeCombatBody(owner, schema, kind, vector, decodeByte, option
     // Usually the spell slot (Q/W/E/R are 0-3, basic attacks 64+), but it
     // has also held an item ID. Kept for research only.
     candidateSlot: body.readUInt32LE(84),
+    // One byte: 4 is the attack itself, also when an ability replaces it, 1 an
+    // item effect, 2 an augment, 3 a champion's on-hit passive.
+    hitKind: body[20],
     statDirection: kind === 25 ? 'outgoing' : 'incoming'
   };
 }

@@ -43,18 +43,18 @@ test('labels abilities, pets, attacks, items, augments and summoner spells', () 
   assert.deepEqual(names.label(key('ZyraR', 'ZyraR', 'ZyraRSplash')), { group: 'ability', slot: 'R', name: 'Stranglethorns' });
   assert.deepEqual(names.label(key('ZyraBasicAttack2', 0, 'ZyraBasicAttack2')), { group: 'attack', slot: 'AA', name: 'Basic attacks' });
   // Damage over time has no root spell. Its script names the item or augment.
-  assert.deepEqual(names.label(key(0, '6653Burn', '6653Burn')), { group: 'item', name: "Liandry's Torment" });
+  assert.deepEqual(names.label(key(0, '6653Burn', '6653Burn')), { group: 'item', name: "Liandry's Torment", id: 6653 });
   assert.deepEqual(names.label(key('ZyraQ', 'Augment_ARAM_MagicMissile_Missile1', 0)), { group: 'augment', name: 'Magic Missile' });
   assert.deepEqual(names.label(key('SnowballFollowupCast', 'SnowballFollowupCast', 0)), { group: 'summoner', name: 'Mark' });
   // Some item effects carry the raw item ID or only the origin.
-  assert.deepEqual(names.label(key(fnvHash('SpellOriginItem'), 6653, 0)), { group: 'item', name: "Liandry's Torment" });
+  assert.deepEqual(names.label(key(fnvHash('SpellOriginItem'), 6653, 0)), { group: 'item', name: "Liandry's Torment", id: 6653 });
   assert.deepEqual(names.label(key(fnvHash('SpellOriginItem'), 0x0ef8db75, 0)), { group: 'item', name: 'Other item effects' });
   assert.deepEqual(names.label(key(0x0abcdef1, 0, 0)), { group: 'other', name: 'Other' });
   // A passive whose script name differs from the live ID still gets its name.
   names.addChampionNames(['ZyraPassiveSeed']);
   assert.deepEqual(names.label(key('ZyraPassiveSeed', 0, 0)), { group: 'ability', slot: 'P', name: 'Garden of Thorns', detail: 'Seed' });
   names.addItemNames([{ id: 2508, name: 'Fated Ashes' }]);
-  assert.deepEqual(names.label(key(fnvHash('SpellOriginItem'), '2508', 0)), { group: 'item', name: 'Fated Ashes' });
+  assert.deepEqual(names.label(key(fnvHash('SpellOriginItem'), '2508', 0)), { group: 'item', name: 'Fated Ashes', id: 2508 });
 });
 
 test('combo spells keep their key sequence and kit spells without live names keep their key', () => {
@@ -90,8 +90,8 @@ test('labels item scripts and damage triggered by enemy hits', () => {
     { riotId: 'Ally#1', team: 'CHAOS', rawChampionName: 'game_character_displayname_Karma' },
     { riotId: 'Enemy#1', team: 'ORDER', rawChampionName: 'game_character_displayname_Pantheon' }
   ] });
-  assert.deepEqual(names.label(key(0, 'ItemHurricaneAttack', 0x068e2233)), { group: 'item', name: "Runaan's Hurricane" });
-  assert.deepEqual(names.label(key(0, 'ItemHurricaneJinxAttack', 0)), { group: 'item', name: "Runaan's Hurricane" });
+  assert.deepEqual(names.label(key(0, 'ItemHurricaneAttack', 0x068e2233)), { group: 'item', name: "Runaan's Hurricane", id: 3085 });
+  assert.deepEqual(names.label(key(0, 'ItemHurricaneJinxAttack', 0)), { group: 'item', name: "Runaan's Hurricane", id: 3085 });
   // The root is the enemy spell that set the player's effect off.
   assert.deepEqual(names.label(key('PantheonBasicAttack2', 0x05bf74f4, 0x05bf74f4)), { group: 'other', name: 'Triggered by enemy hits' });
   assert.deepEqual(names.label(key('KarmaQ', 0x05bf74f4, 0x05bf74f4)), { group: 'other', name: 'Other' });
@@ -307,4 +307,43 @@ test('reads AbilityObject links from champion PROP bins to label wrapper, rename
     // Misplaced child matching another ability's root prefix (like KarthusLayWaste under KarthusFallenOne) is not hijacked to R.
     assert.deepEqual(names.label(key('DemoLayWaste', 0, 0)), { group: 'ability', name: 'Lay Waste' });
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('item and rune effects are named by what they are, not by the spell that set them off', () => {
+  const item = fnvHash('SpellOriginItem');
+  const names = new DamageSourceNames(['6653Burn', '3084Heartsteel', '6333Bleed', 'ZacRebirth']);
+  names.addItemNames([[2502, 'Unending Despair'], [6653, "Liandry's Torment"], [3078, 'Trinity Force'], [3057, 'Sheen'], [6333, "Death's Dance"], [6655, "Luden's Echo"]]
+    .map(([id, name]) => ({ id, name })));
+  names.updateLive({ gameData: { gameMode: 'KIWI' }, activePlayer: { riotId: 'Me#1', fullRunes: { keystone: { displayName: 'Arcane Comet', rawDisplayName: 'GeneratedTip_Perk_ArcaneComet_DisplayName' } } },
+    allPlayers: [{ riotId: 'Me#1', rawChampionName: 'game_character_displayname_Lux', items: [{ itemID: 3057, displayName: 'Sheen' }, { itemID: 3078, displayName: 'Trinity Force' }] }] });
+  // Unending Despair, set off next to a Liandry's burn.
+  assert.equal(names.label(key(item, 0x01f1aaf2, '6653Burn')).name, 'Unending Despair');
+  // An unknown script stays unknown, but Heartsteel has no script and is named by its missile.
+  assert.equal(names.label(key(item, 0x01234567, '6653Burn')).name, 'Other item effects');
+  assert.equal(names.label(key(item, 0, '3084Heartsteel')).name, 'Item 3084');
+  // One script for all Spellblade items: the finished one the player owns.
+  assert.equal(names.label(key(item, 0x086621d4, 0x05bf74f4)).name, 'Trinity Force');
+  assert.deepEqual(names.label(key('LuxQ', '6333Bleed', '6333Bleed')), { group: 'item', name: 'Enemy Death’s Dance', detail: 'your damage, dealt over time', id: 6333 });
+  assert.deepEqual(names.label(key(fnvHash('SpellOriginPerk'), 'ArcaneComet', 0)), { group: 'rune', name: 'Arcane Comet' });
+  assert.deepEqual(names.label(key('ZacRebirth', 'ZacRebirth', 0)), { group: 'other', name: 'Zac’s blobs' });
+});
+
+test('augments carry the name the game shows, also when an ability sets them off', () => {
+  const names = new DamageSourceNames(['Augment_ARAM_Overkill_Missile', 'Augment_ARAM_TakeemDownDownDownStacks', 'Kiwi_GoH_Bees_Missile_Bomb']);
+  names.addAugmentNames([{ augmentNameId: 'Overkill', nameTRA: 'Pin Cushion' }, { augmentNameId: 'PinCushion', nameTRA: 'Porcupine' },
+    { augmentNameId: 'ARAM_TakeemDownDownDown', nameTRA: 'Take’em Down Down Down' }, { augmentNameId: 'BEES', nameTRA: 'BEES!!!' }, { augmentNameId: null }]);
+  names.model = 'Malzahar';
+  names.addChampionNames(['MalzaharE', 'EzrealR']);
+  assert.equal(names.label(key(0, 'Augment_ARAM_Overkill_Missile', 0)).name, 'Pin Cushion');
+  assert.equal(names.label(key(0, 'Augment_ARAM_TakeemDownDownDownStacks', 0)).name, 'Take’em Down Down Down');
+  assert.deepEqual(names.label(key(0, 'Kiwi_GoH_Bees_Missile_Bomb', 0)), { group: 'augment', name: 'Bees', detail: 'Guest of Honor' });
+  assert.deepEqual(names.label(key('MalzaharE', 0x05bf74f4, 0x05bf74f4)), { group: 'augment', name: 'BEES!!!' });
+  // Twin Fire shares its number with Ezreal's ultimate, which has a root spell.
+  assert.equal(names.label(key(0, 0x0d18b852, 0)).name, 'Twin Fire / Typhoon');
+  assert.equal(names.label(key('EzrealR', 0x0d18b852, 0)).group, 'ability');
+  names.setMatchAugments('KIWI', [1087]);
+  assert.equal(names.label(key(0, 0x0d18b852, 0)).name, 'Typhoon');
+  // Summoner's Rift has no augments.
+  names.gameMode = 'CLASSIC';
+  assert.equal(names.label(key('MalzaharE', 0x05bf74f4, 0x05bf74f4)).group, 'ability');
 });

@@ -106,21 +106,28 @@ starts matchmaking for the whole lobby without waiting for them. Leaders can tur
 
 ### Live Stats
 
-The **Live Stats** tab tracks your match stats while you play:
+The **Live Stats** tab tracks your match stats while you play. It is made for a second screen:
+**Compact** fits the game on one screen and shows more the bigger the window gets, **Detailed** shows
+every card and uses the full width of a big monitor.
 
+- **What to do next**: which item gives you the most for its price, anti-heal and anti-shield when
+  they are worth it, and Armor, Magic Resist or Health for tanks and bruisers.
 - Your total damage, split into physical, magic and true, with a list of what dealt it (abilities,
   items, runes, summoner spells).
-- **Team damage**: how you compare with every teammate and enemy, and your place on the team.
-- **Healing**: how much each champion heals, with a hint to buy anti-heal when the enemy out-heals
-  your team.
+- **Team damage** and **Team ranking**: how you compare with every teammate and enemy, and your
+  place on the team.
+- **Healing & shields**: how much each champion heals and blocks, and what healed you.
+- **Gold** for all ten players, lane by lane on Summoner's Rift.
 - **Latest fight**, **Damage taken** and **Damage dealt** per enemy champion.
-- Past games are saved and can be reopened from **Tracked game**.
+- Timers for dragon, Voidgrubs, Rift Herald, Baron and inhibitors.
+- Past games are saved and can be reopened under **Game**.
 
 Click **Start tracking** before a match. **Always on** tracks every match until you stop it,
 **Next game** tracks just one. Windows asks for administrator permission when tracking starts. The
 tab and the friend score previews can be turned off with **Live client features** in Settings.
 
-<img src="docs/screenshots/damage-team.png" alt="Team damage and Healing cards" width="320" />
+<img src="docs/screenshots/live-stats-compact.png" alt="Compact view of Live Stats in a tall window" width="320" align="top" />
+<img src="docs/screenshots/damage-team.png" alt="Detailed view with the Team damage card" width="320" align="top" />
 
 ### Shared settings
 

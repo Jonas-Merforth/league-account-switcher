@@ -43,6 +43,7 @@ test('default Damage tab card order matches index.html', () => {
     'damageTeam',
     'damageGold',
     'damageHealing',
+    'damageDefense',
     'damagePen',
     'damageTaken',
     'damageDealt',

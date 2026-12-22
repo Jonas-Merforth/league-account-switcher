@@ -178,6 +178,19 @@ take. The research log has the measurements.
    .venv-research/Scripts/python.exe research/team_live_tables_16_23.py '.local-research/official-builds/<build>-LeagueofLegends' '.local-research/live-packets.json' --marker <marker-id> --replication <replication-id>
    ```
 
+   Read four more things from the same packets, and check each on a new build:
+
+   | Value | Where | Check |
+   | --- | --- | --- |
+   | Exact own gold | Replication bank 0, field 1 (total gold earned). League only sends bank 0 for the local champion. | The last value equals Match History within about 0.1%. |
+   | Basic attack marker | Byte 20 of the 96-byte damage body. 4 is the attack itself, also when an ability replaces it, 1 an item effect, 2 an augment, 3 a champion's on-hit passive. | Jhin, Draven, Varus and Xayah attacks count as basic attacks. |
+   | Death Recap attackers | The entries in front of the outgoing entry. The object ID they start with is the attacker, with the same three damage schools. | The top attacker matches the captured hits. That was so in 105 of 106 recaps on 16.24. |
+   | Cause of a heal | Heal body offsets 28 (spell), 8 (script), 40 (effect) and 48 (kind, two bytes, `0x0756` for lifesteal and omnivamp). | The named heals add up to the healing the player received, and "Other" stays small. |
+
+   Script hashes without a name in the game files live in
+   `src/core/damageEffects.js`. A new item or augment that deals damage under
+   "Other item effects" belongs there once recorded games show what it is.
+
 3. Add `decodeCombatMarker` and `decodeReplication` to the build's field
    reader and the two IDs to `liveProtocol.js`. Two values of one marker
    selector occur. Decide which one means a champion hit with a paired
@@ -233,7 +246,8 @@ decoded recap, including how many matched and
 where it was off. The post-game card can replace live totals with official
 numbers, so check the live value directly.
 
-Smoke-test the narrow Damage tab with its target switch, source breakdowns,
-damage dealt and taken, Team damage, Takedowns, and mid-game catch-up. Record the build, test modes, matched totals,
+Smoke-test Live Stats in Detailed and Compact, in a narrow and a wide window:
+target switch, source breakdowns, damage dealt and taken, Team damage,
+Takedowns, Defense with a tank, objectives, and mid-game catch-up. Record the build, test modes, matched totals,
 recap coverage and any remaining gaps in the research log. Keep unverified
 builds unavailable and unverified fields visibly partial or unknown.

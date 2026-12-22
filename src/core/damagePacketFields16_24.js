@@ -228,19 +228,25 @@ function readRecapDetail(reader, outgoing) {
   }
 }
 
+// Returns the object ID the entry is about: the attacker, or the player for
+// their own damage.
 function readRecapEntry(reader, outgoing) {
   const flags = reader.next();
   if (flags & 0x20) {
     const count = reader.varint(recapDetailCountByte, 0x7000);
     for (let i = 0; i < count; i++) readRecapDetail(reader, outgoing);
   }
-  if (![2, 7].includes(flags >>> 2 & 7)) reader.varint(recapObjectIdByte, 0xffffffff);
+  const value = [2, 7].includes(flags >>> 2 & 7) ? 0 : reader.varint(recapObjectIdByte, 0xffffffff);
   const nameEncoding = flags & 3;
   const transform = recapEntryNameBytes[nameEncoding];
   if (transform) reader.vector(reader.varint(transform, 0x7000, nameEncoding === 0 ? 128 : 0));
+  return ((value & 0xffffff) ? value ^ 0x40000000 : value) >>> 0;
 }
 
-// Type 997 supplies the fight duration (+0x40) and final outgoing damage entry (+0x10).
+const recapDamage = () => ({ schools: { physical: 0, magic: 0, true: 0 }, displayTypes: { physical: 0, magic: 0, true: 0 }, valid: true });
+
+// Type 997 supplies the fight duration (+0x40), the damage of every attacker
+// and the final outgoing damage entry (+0x10).
 export function decodeDeathRecap(data) {
   if (!(data instanceof Uint8Array) || !data.length || data.length >= 0x7000) {
     throw new RangeError('Invalid death recap size');
@@ -248,21 +254,26 @@ export function decodeDeathRecap(data) {
   const reader = new PacketReader(data);
   readOwner(reader);
   const [first, second, third] = reader.vector(3);
-  const schools = { physical: 0, magic: 0, true: 0 };
-  const outgoing = { schools, displayTypes: { ...schools }, valid: true };
+  const attackers = [];
+  const outgoing = recapDamage();
+  const { schools } = outgoing;
   if (second & 0x20) readRecapEntry(reader, outgoing);
   const duration = recapFloat(reader, recapDurationDefaults[(second >>> 6) + (third & 1) * 4], recapDurationByte, true);
   if ([2, 3, 4, 5].includes((first >>> 6) + (second & 1) * 4)) reader.vector(4);
   if ([1, 5, 6, 7].includes(first & 7)) reader.vector(4);
   if (!(second & 2)) {
     const count = reader.varint(recapEntryCountByte, 0x7000);
-    for (let i = 0; i < count; i++) readRecapEntry(reader);
+    for (let i = 0; i < count; i++) {
+      const entry = recapDamage();
+      const id = readRecapEntry(reader, entry);
+      if (id && entry.valid) attackers.push({ id, schools: entry.schools });
+    }
   }
   if (![2, 7].includes(first >>> 3 & 7)) reader.varint(recapObjectIdByte, 0xffffffff);
   if ([1, 3, 5, 6].includes(second >>> 2 & 7)) reader.vector(4);
   if (reader.offset !== data.length || !Number.isFinite(duration)) throw new RangeError('Invalid death recap fields');
   return { duration: duration >= 0 ? duration : null, schools: outgoing.valid ? schools : null,
-    displayTypes: outgoing.valid ? outgoing.displayTypes : null };
+    displayTypes: outgoing.valid ? outgoing.displayTypes : null, ...(attackers.length && { attackers }) };
 }
 
 // Type 220 marks a champion as having dealt or taken damage at a server time.

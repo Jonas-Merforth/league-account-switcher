@@ -1,13 +1,19 @@
 import { DamageIpReader } from './damageIpCapture.js';
 import { DamageWire, readDamageSession } from './damageWire.js';
+import { elfHash } from './spellHash.js';
 import { damagePacketOwner } from './livePacketReader.js';
 import { protocol16_22 } from './liveProtocol.js';
 import { DamageTracker, DEFAULT_FIGHT_GAP } from './damageTracker.js';
-import { DamageSourceNames, basicAttackHashes, championModelName, labelSources } from './damageSources.js';
+import { DamageSourceNames, ITEM_ORIGIN, RUNE_ORIGIN, basicAttackHashes, championModelName, critAttackHashes, labelSources } from './damageSources.js';
 import { TeamLiveEstimate } from './damageTeamLive.js';
-import { HealingTracker, antiHealAdvice, antiShieldAdvice, isAntiHealItem, isAntiShieldItem } from './healingTracker.js';
+import { HealingTracker, antiHealAdvice, antiShieldAdvice, fitThorns, isAntiHealItem, isAntiShieldItem, judgeOwnWounds, judgeSecondWounds, stoppable } from './healingTracker.js';
 import { GoldTracker, isAramGame } from './goldTracker.js';
 import { PenetrationTracker } from './penetrationTracker.js';
+import { DEFAULT_DAMAGE_ITEMS, goldAfter } from './penetrationItems.js';
+import { AdviceHold } from './adviceHold.js';
+import { DefenseTracker } from './defenseTracker.js';
+import { classifyPlayer } from './playerRole.js';
+import { StableRoster } from './stableRoster.js';
 import { readChampionReplication } from './liveReplication.js';
 
 const RECAP_PAIR_WINDOW_MS = 2;
@@ -21,6 +27,22 @@ const REFLECT_WOUND_ITEMS = new Set([3075, 3076]);
 // Basic attacks use spell slots 64 to 81 (attacks, then critical attacks).
 const FIRST_ATTACK_SLOT = 64;
 const LAST_ATTACK_SLOT = 81;
+const ATTACK_HIT = 4;
+const SHIELD_RECEIVED = 241;
+// The kind League gives heals from lifesteal and omnivamp, and heals that come
+// from the map. The base heal was matched to 60 of 65 shopping trips.
+const LIFESTEAL_KIND = 0x756;
+const MAP_HEALS = new Map([[0x0191c3a3, 'Health packs'], [0x08da1806, 'At the base'], [0x0d1a6365, 'Jungle camps']]);
+// Matched to the rune pages of all recorded games.
+const RUNE_HEALS = new Map([[0x015903a5, 'Triumph'], [0x0aecea51, 'Conqueror'], [0x0e9c7a13, 'Fleet Footwork'], [0x0377af31, 'Grasp of the Undying']]);
+// The root of heals that no spell started. Without a script and an effect it was
+// Slime Time in all three Mayhem games that had it, and in no other game.
+const NO_SPELL = 0x05bf74f4;
+// The upgrade still heals with the script of the item it was built from.
+const ROD_OF_AGES = elfHash('6657');
+const CATALYST = elfHash('3803');
+const MAX_HEAL_SOURCES = 12;
+const ROLE_HOLD_SECONDS = 30;
 const sourceKey = (event) =>
   [event.candidateHash, event.candidateScriptHash, event.candidateMissileHash].map((hash) => (hash >>> 0).toString(16)).join(':');
 
@@ -35,24 +57,35 @@ export class DamageLive {
     this.anchors = [];
     this.heroModels = new Map();
     this.takedowns = new Map();
+    // What healed the local player, by cause.
+    this.ownHeals = new Map();
+    this.heldRole = null;
     this.inferredHeroes = new Map();
     this.heroes = this.heroModels;
     this.rosterOrder = null;
     this.rosterModels = new Set();
     this.rosterNames = new Map();
     this.rosterTeams = new Map();
-    this.teamLive = new TeamLiveEstimate();
+    this.teamLive = this.newTeamLive();
     this.fightMarkers = [];
     this.fightCasts = [];
     this.teamLiveLoss = 0;
     this.healing = new HealingTracker();
     this.gold = new GoldTracker();
     this.penetration = new PenetrationTracker();
+    this.penetrationHold = new AdviceHold();
+    this.defense = new DefenseTracker();
+    this.defenseHold = new AdviceHold();
+    this.roster = new StableRoster();
+    this.championRoles = new Map();
+    this.critHashes = new Map();
     this.antiHealItems = null;
     this.antiHealHolders = [];
     this.woundHolders = new Map();
     this.woundCursor = 0;
     this.attackHashes = new Map();
+    this.flaggedHealers = new Set();
+    this.lastAntiShield = null;
     this.antiShieldItems = null;
     this.antiShieldHolders = [];
     this.isAram = false;
@@ -102,13 +135,19 @@ export class DamageLive {
         this.noteHotfixDecoded();
         if (event.support === 'shield') {
           this.healing.shieldGrant(event);
+          if (event.kind === SHIELD_RECEIVED && event.targetId === this.owner) this.noteSustain(event);
           return;
         }
         // The estimate settles the hits before this heal first, so the heal
         // is checked against every Wounds contact that precedes it.
         this.teamLive[event.support](event);
         this.noteWounds(event.time);
-        if (event.support === 'heal') this.healing.heal(event);
+        if (event.support !== 'heal') return;
+        this.healing.heal(event);
+        if (event.targetId !== this.owner) return;
+        this.noteSustain(event);
+        const key = this.healKey(event);
+        this.ownHeals.set(key, (this.ownHeals.get(key) || 0) + event.amount);
       },
       onPacket: ({ type, fields, direction, time }) => {
         if (direction === 'in' && (type === protocol.marker || type === protocol.replication)) {
@@ -153,12 +192,15 @@ export class DamageLive {
           this.teamLive.ownHit({ sourceId: event.candidateSourceNetId, targetId: event.candidateTargetNetId,
             amount: event.candidateAmount, time: this.gameTimeAt(event.time, 5000) });
           this.noteWounds(event.time);
+          this.noteOwnContact(event, incoming);
           // Your own Thornmail only wounds basic attackers, which your own hits can tell apart.
           if (incoming && this.woundHolders.get(this.owner) === 'reflect' && this.isBasicAttack(event)) {
             this.healing.wound(event.candidateSourceNetId, event.time);
           }
         }
         if (this.pending.length >= 200000) { this.clockLoss = true; return; }
+        // Resistances and health change within a fight, so keep the values of this moment.
+        if (event.statDirection !== 'incoming') event.target = this.penetration.hitContext(event.candidateTargetNetId, null);
         this.pending.push(event);
       }
     });
@@ -209,9 +251,14 @@ export class DamageLive {
       this.deathRecap = null;
       this.recapCandidate = null;
       this.recapOwnerUpdateAt = undefined;
-      this.teamLive = new TeamLiveEstimate();
+      this.teamLive = this.newTeamLive();
       this.woundCursor = 0;
       this.penetration.resetHits();
+      this.penetrationHold.reset();
+      this.ownHeals.clear();
+      this.heldRole = null;
+      this.defense.reset();
+      this.defenseHold.reset();
       this.fightMarkers = [];
     }
     this.owner = id;
@@ -254,14 +301,15 @@ export class DamageLive {
         if (update.health !== undefined && this.teamLive.teams.has(update.id)) {
           this.teamLive.health({ id: update.id, health: update.health });
         }
-        if (update.health !== undefined || update.shield !== undefined ||
+        if (update.health !== undefined || update.maxHealth !== undefined || update.shield !== undefined ||
             update.physShield !== undefined || update.magicShield !== undefined) {
           this.healing.vital(update);
         }
+        if (update.goldTotal !== undefined) this.gold.setLocalTotal(update.goldTotal);
         if (update.armor !== undefined || update.mr !== undefined ||
             update.bonusArmor !== undefined || update.bonusMr !== undefined ||
-            update.maxHealth !== undefined) {
-          this.penetration.resist(update);
+            update.maxHealth !== undefined || update.health !== undefined) {
+          this.penetration.resist(update, update.health === 0 ? this.gameTimeAt(time, 5000) : null);
         }
       }
     } catch { this.teamLiveLoss++; this.failHotfix(); }
@@ -305,8 +353,18 @@ export class DamageLive {
       else if (this.woundHolders.get(targetId) === 'reflect' && targetId !== this.owner) this.healing.wound(sourceId, time);
     }
   }
-  // A basic attack, or an effect riding on one.
+  // Where your own Wounds would have landed, whichever item you had bought.
+  noteOwnContact(event, incoming) {
+    const other = incoming ? event.candidateSourceNetId : event.candidateTargetNetId;
+    if (!this.heroes.has(other)) return;
+    if (incoming) { if (this.isBasicAttack(event)) this.healing.touch(other, event.time, 'thorns'); return; }
+    for (const line of ['physical', 'magic']) if (event.schools?.[line] > 0) this.healing.touch(other, event.time, line);
+  }
+  // The attack itself, also when an ability empowers it. Items, burns, runes
+  // and augments that ride on an attack are effects of their own.
   isBasicAttack(event) {
+    if (event.hitKind === ATTACK_HIT) return event.candidateHash !== ITEM_ORIGIN;
+    if (event.hitKind || ['item', 'augment', 'rune'].includes(this.sourceNames.describe(event.candidateScriptHash)?.kind)) return false;
     if (event.candidateSlot >= FIRST_ATTACK_SLOT && event.candidateSlot <= LAST_ATTACK_SLOT) return true;
     const id = event.candidateSourceNetId;
     const model = this.heroes.get(id);
@@ -324,6 +382,11 @@ export class DamageLive {
     if (source.group === 'ability' && source.slot === 'P' && this.sourceNames.model?.toLowerCase() === 'xayah') return 'attack';
     if ((source.group === 'ability' || source.group === 'other') && this.isBasicAttack(event)) return 'attack';
     return source.group;
+  }
+  // The item whose effect dealt this hit, so selling it can be weighed.
+  penetrationItem(key) {
+    const source = this.sourceNames.label(key);
+    return source.group === 'item' ? source.name : null;
   }
   // Champion object IDs to teams, from the roster or from spectator stat blocks.
   setTeamIds(teams) {
@@ -343,14 +406,22 @@ export class DamageLive {
     for (const id of this.rosterTeamIds.keys()) if (!this.heroes.get(id)) this.rosterTeamIds.delete(id);
     this.teamLive.setTeams(this.rosterTeamIds);
   }
+  newTeamLive() { return new TeamLiveEstimate({ onKill: (kill) => this.completeKill(kill) }); }
+  // The final hit stands in until the whole fight before a kill is known.
+  completeKill({ sourceId, targetId, final, amount, estimated }) {
+    const row = this.takedowns.get(sourceId + '/' + targetId);
+    if (!row?.finalHits) return;
+    row.onKills += amount - final;
+    if (estimated) row.estimated = true;
+  }
   // Keep the victim ID too. The roster may arrive after the packet, and
   // only opposing champion pairs belong in the team comparison.
   addTakedown({ takedown, sourceId, targetId, amount, schools, time }) {
     if (takedown === 'finalHit') this.teamLive.finalHit({ sourceId, targetId, amount, at: time });
     else this.teamLive.assist({ sourceId, targetId, amount });
     const key = sourceId + '/' + targetId;
-    const row = this.takedowns.get(key) ?? { sourceId, targetId, finalHits: 0, physical: 0, magic: 0, true: 0 };
-    if (takedown === 'finalHit') row.finalHits += amount;
+    const row = this.takedowns.get(key) ?? { sourceId, targetId, finalHits: 0, onKills: 0, physical: 0, magic: 0, true: 0 };
+    if (takedown === 'finalHit') { row.finalHits += amount; row.onKills += amount; }
     else for (const type of ['physical', 'magic', 'true']) row[type] += schools[type];
     this.takedowns.set(key, row);
     this.noteWounds(time);
@@ -378,6 +449,7 @@ export class DamageLive {
   sample(data, requestedAt, receivedAt) {
     const game = data.gameData;
     if (!Number.isFinite(game?.gameTime)) return;
+    data = { ...data, allPlayers: this.roster.apply(data.allPlayers, game.gameTime) };
     this.lastGameTime = Math.max(this.lastGameTime ?? 0, game.gameTime);
     this.anchors.push({ time: (requestedAt + receivedAt) / 2, gameTime: game.gameTime });
     if (this.anchors.length > 120) this.anchors.shift();
@@ -419,6 +491,55 @@ export class DamageLive {
       this.refreshTeams();
     }
     this.refreshWoundHolders();
+    this.sampleDefense(game.gameTime);
+  }
+  // A player list with every champion under its own name.
+  rosterView(players) { return this.roster.apply(players, 0); }
+  // The player's own resistances and Health, once a second.
+  sampleDefense(time) {
+    const own = this.owner && !this.ownerConflict ? this.penetration.resists.get(this.owner) : null;
+    if (!own) return;
+    const mine = this.teamLive.teams.get(this.owner);
+    this.defense.aram = this.isAram;
+    this.defense.setEnemies([...this.heroes].filter(([id]) => mine && this.teamLive.teams.get(id) && this.teamLive.teams.get(id) !== mine)
+      .map(([id, model]) => [id, this.championRoles.get(model) ?? []]));
+    this.defense.self({ time, armor: own.armor, mr: own.mr, bonusArmor: own.bonusArmor ?? 0, bonusMr: own.bonusMr ?? 0,
+      maxHealth: own.maxHealth, inventory: this.penetration.inventory });
+  }
+  noteDefense(event, time) {
+    const id = event.candidateSourceNetId;
+    if (!this.teamLive.opposed(id, this.owner)) return;
+    const model = this.heroes.get(id);
+    if (model && !this.critHashes.has(model)) this.critHashes.set(model, critAttackHashes(model));
+    const attack = this.isBasicAttack(event);
+    this.defense.hit({ time, sourceId: id, spell: event.candidateHash, physical: event.schools.physical, magic: event.schools.magic, true: event.schools.true,
+      mitigated: event.extraAmount, attack, crit: attack && !!this.critHashes.get(model)?.has(event.candidateHash) });
+  }
+  // What the player builds, shared by all advice.
+  localRole() {
+    if (!this.owner || this.ownerConflict || this.lastGameTime === null) return null;
+    const minutes = Math.max(1, (this.lastGameTime - this.tracker.startedAt) / 60);
+    const given = (this.healing.totals(this.owner).allies || 0) + (this.healing.shieldTotals(this.owner).grantedAllies || 0);
+    // Champions only. Minions would hide how much of an enchanter's work is healing.
+    const dealt = [...this.penetration.targets].reduce((sum, [id, hit]) => this.heroes.has(id) ? sum + hit.physical + hit.magic + hit.true : sum, 0);
+    return this.steadyRole(classifyPlayer({ roles: this.championRoles.get(this.sourceNames.model?.toLowerCase()) ?? [], inventory: this.penetration.inventory,
+      traits: this.penetration.catalog.itemTraits ?? {}, support: given / minutes, damage: dealt / minutes }));
+  }
+  // A healing tank sits on the border between two classes, and each class has
+  // its own page. A purchase changes the class at once, anything else has to last.
+  steadyRole(next) {
+    const time = this.lastGameTime;
+    const build = this.penetration.buildKey;
+    const held = this.heldRole;
+    if (!held || !held.role.role || build !== held.build || time < held.at || next.role === held.role.role) {
+      this.heldRole = { role: next, build, at: time, waiting: null };
+      return next;
+    }
+    held.at = time;
+    if (held.waiting?.role !== next.role) held.waiting = { role: next.role, since: time };
+    if (time - held.waiting.since < ROLE_HOLD_SECONDS) return held.role;
+    this.heldRole = { role: next, build, at: time, waiting: null };
+    return next;
   }
   poll({ final = false } = {}) {
     if (!this.wire) return;
@@ -457,6 +578,8 @@ export class DamageLive {
       const time = this.gameTimeAt(event.time, 5000);
       if (time === null || time < 0) { this.clockLoss = true; continue; }
       try {
+        if (incoming) this.noteDefense(event, time);
+        else if (this.teamLive.opposed(event.candidateTargetNetId, this.owner)) this.defense.fighting(time);
         const ability = incoming ? null : sourceKey(event);
         const added = this.tracker.add({ id: event.id, time: Math.max(this.tracker.lastTime, time), amount: event.candidateAmount,
           packetTime: event.time, incoming, sourceId: String(event.candidateSourceNetId), schools: event.schools,
@@ -464,7 +587,8 @@ export class DamageLive {
           ability, ...(incoming && this.isBasicAttack(event) && { attack: true }) });
         if (added && !incoming) {
           this.penetration.recordHit({ targetId: event.candidateTargetNetId, schools: event.schools, extraAmount: event.extraAmount,
-            group: this.penetrationGroup(event, ability) });
+            group: this.penetrationGroup(event, ability), item: this.penetrationItem(ability),
+            context: event.target && { ...event.target, time } });
         }
       } catch { this.clockLoss = true; }
     }
@@ -479,6 +603,19 @@ export class DamageLive {
   }
   setPenCatalog(catalog) {
     this.penetration.setCatalog(catalog);
+  }
+  setDefenseCatalog(catalog) {
+    this.defense.setCatalog(catalog);
+  }
+  // League's champion list: model name to classes, main one first.
+  setChampionRoles(roles) {
+    if (roles instanceof Map) this.championRoles = roles;
+  }
+  // Stat blocks from the spectator feed, for what the enemy team deals.
+  setTeamDamage(heroes) {
+    const mine = this.teamLive.teams.get(this.owner);
+    if (!mine) return;
+    this.defense.teamSplit([...heroes.values()].filter((hero) => hero.team !== mine && hero.damageToChampions).map((hero) => hero.damageToChampions));
   }
   setItemPrices(prices) {
     this.gold.setItemPrices(prices);
@@ -577,7 +714,8 @@ export class DamageLive {
         grouped.set(kind, row);
       }
       row.amount += party.amount;
-      row.hits += party.hits;
+      // Turrets and minions come without a hit count in a Death Recap.
+      row.hits += party.hits || 0;
       row.attack += party.attack || 0;
       for (const [type, value] of Object.entries(party.types)) row.types[type] += value;
     }
@@ -595,7 +733,8 @@ export class DamageLive {
   }
   snapshot(target = 'all') {
     const view = this.meterSnapshot(target);
-    const healing = this.healingSnapshot(view.incoming?.total);
+    const build = this.localRole();
+    const healing = this.healingSnapshot(view.incoming?.total, view.incoming?.attackers, build?.role);
     const enemyHealing = healing?.players?.length
       ? new Map(healing.players
           .filter((player) => player.side === 'enemy')
@@ -612,14 +751,77 @@ export class DamageLive {
       antiHealRecommended: !!healing?.antiHeal?.recommended,
       antiShieldRecommended: !!healing?.antiShield?.recommended,
       antiShieldForTeammate: !!healing?.antiShield?.forTeammate,
-      enemyHealing
+      enemyHealing,
+      role: build?.role ?? null
     });
-    return { ...view, ...(healing && { healing }), ...(penetration && { penetration }) };
+    const defense = this.defenseSnapshot(build);
+    // The cheap anti-heal part goes first, so the big item also needs its price after that.
+    const part = healing?.antiHeal?.recommended ? healing.antiHeal.pick?.part : null;
+    for (const card of [penetration, defense]) {
+      const buy = card?.advice?.buy;
+      if (part && buy?.id && buy.id !== part) card.advice = { ...card.advice, buy: { ...buy, after: { id: part, gold: this.goldAfter(part, buy.id) } } };
+    }
+    return { ...view, ...(build?.role && { build: { role: build.role, share: build.share } }), ...(healing && { healing }),
+      ...(penetration && { penetration }), ...(defense && { defense }) };
+  }
+  goldAfter(first, id) {
+    const items = this.defense.catalog?.byId;
+    return goldAfter((item) => items?.get(item) ?? (this.penetration.catalog.damageItems ?? DEFAULT_DAMAGE_ITEMS)[item], this.penetration.inventory || [], first, id);
+  }
+  // On the Rift, jungle camps, the pet and the base would make healing items
+  // look too good, so only healing in fights counts there. ARAM is one long
+  // fight. Over 419 recorded deaths the rule made its picks no better.
+  noteSustain({ amount, time }) {
+    if (this.isAram || this.healing.inChampionCombat(this.owner, time)) this.defense.sustain(amount);
+  }
+  // Your own heals keep the spell or item behind them, a teammate's heal keeps the teammate.
+  healKey({ sourceId, cause }) {
+    if (sourceId !== this.owner) return `from:${sourceId}`;
+    if (cause?.kind === LIFESTEAL_KIND) return 'lifesteal';
+    // A rune names itself as the origin. The other fields hold what set it off.
+    if (cause?.effect === RUNE_ORIGIN) return `rune:${cause.script}`;
+    if (cause?.root === NO_SPELL && !cause.script && !cause.effect) return 'unnamed';
+    if (cause?.root === ROD_OF_AGES && cause.script === CATALYST) cause = { ...cause, script: ROD_OF_AGES };
+    if (MAP_HEALS.has(cause?.root)) return `map:${cause.root}`;
+    return `own:${((cause?.root || cause?.effect) >>> 0).toString(16)}:${(cause?.script >>> 0).toString(16)}:${(cause?.effect >>> 0).toString(16)}`;
+  }
+  healSources() {
+    const merged = new Map();
+    for (const [key, amount] of this.ownHeals) {
+      const [kind, ...rest] = key.split(':');
+      const healer = kind === 'from' ? this.heroes.get(Number(rest[0])) : null;
+      const label = kind === 'lifesteal' ? { group: 'attack', name: 'Lifesteal and omnivamp' } : kind === 'map' ? { group: 'other', name: MAP_HEALS.get(Number(rest[0])) }
+        : kind === 'rune' ? { group: 'rune', name: RUNE_HEALS.get(Number(rest[0])) ?? 'Runes' } : kind === 'unnamed' ? (this.sourceNames.gameMode === 'KIWI' ? { group: 'augment', name: 'Slime Time' } : { group: 'other', name: 'Other' })
+        : kind === 'own' ? this.sourceNames.label(rest.join(':'))
+          : healer ? { group: 'ally', name: this.rosterNames.get(healer) || healer } : { group: 'other', name: 'Map and other units' };
+      const id = `${label.group}:${label.name}`;
+      const row = merged.get(id);
+      if (row) row.amount += amount;
+      else merged.set(id, { group: label.group, name: label.name, ...(label.slot && { slot: label.slot }), ...(label.id && { id: label.id }), amount });
+    }
+    return [...merged.values()].sort((a, b) => b.amount - a.amount).slice(0, MAX_HEAL_SOURCES);
+  }
+  // What a tank or bruiser should buy to last longer.
+  defenseSnapshot(build) {
+    if (this.protocolError || this.ownerConflict || !build?.front) return null;
+    const snap = this.defense.snapshot({ role: build.role, time: this.lastGameTime, full: this.penetration.localFull });
+    if (!snap) return null;
+    // The tracker has already waited before it changed the call or the item,
+    // so those pass at once. Only small steps of the numbers wait here, for
+    // the line and the rows under it together.
+    const { best, second, units, items } = snap;
+    // The early headline doesn't name what is about even, so that must not count as a change.
+    const key = [this.penetration.buildKey, snap.state, snap.state === 'early' ? '' : snap.even, items[0]?.id].join('|');
+    const { rows, ...advice } = this.defenseHold.settle(this.lastGameTime, { ...snap.advice, rows: { best, second, units, items } }, key);
+    return { ...snap, ...rows, advice };
   }
   // Every champion's healing, shield absorption, and health lost since the recording began.
-  healingSnapshot(ownTaken) {
+  healingSnapshot(ownTaken, attackers = [], role = null) {
     if (this.protocolError || (!this.healing.events && !this.healing.shieldEvents)) return null;
     const myTeam = this.ownerConflict ? undefined : this.teamLive.teams.get(this.owner);
+    // How much of each enemy's damage on you is basic attacks, which is what Thornmail needs.
+    const attackShares = new Map(attackers.filter((entry) => entry.kind === 'champion' && entry.amount >= 500)
+      .map((entry) => [entry.name, (entry.attack || 0) / entry.amount]));
     const players = [];
     let enemyPhys = 0;
     let enemyTotal = 0;
@@ -640,6 +842,7 @@ export class DamageLive {
       }
       players.push({ name: this.rosterNames.get(model) || model,
         side, you, ...totals,
+        ...(side === 'enemy' && attackShares.has(this.rosterNames.get(model) || model) && { attackShare: attackShares.get(this.rosterNames.get(model) || model) }),
         shieldAbsorbed: shields.absorbed,
         shieldGranted: shields.granted,
         shieldSelf: shields.grantedSelf,
@@ -651,22 +854,55 @@ export class DamageLive {
     const startedAt = Math.max(0, this.tracker.gameId !== null ? this.tracker.startedAt : firstPacket ?? 0);
     const duration = this.lastGameTime === null ? null : Math.max(0, this.lastGameTime - startedAt);
     const localPhysicalShare = enemyTotal >= 300 ? enemyPhys / enemyTotal : null;
-    return { players, startedAt, duration, partial: startedAt > 0, aram: this.isAram,
+    const antiHeal = antiHealAdvice(players, this.antiHealHolders, { flagged: this.flaggedHealers, ownDamage: enemyTotal,
+      thornsMissed: this.thornsMissed ?? null, thornsOpen: this.thornsOpen });
+    this.flaggedHealers = new Set(antiHeal.healers.map((healer) => healer.name));
+    this.thornsMissed = antiHeal.thorns?.missed ?? null;
+    this.thornsOpen = !!antiHeal.thornsOnly;
+    const mine = antiHeal.owners.some((owner) => owner.you);
+    // A teammate already applies Wounds. Yours can still be worth its gold, counted from their purchase on.
+    const second = !antiHeal.recommended && antiHeal.healers.length > 0 && antiHeal.owners.length > 0 && !mine;
+    if (antiHeal.recommended || second) {
+      const since = this.healing.woundsSince;
+      const own = second ? { stop: stoppable(players.filter((player) => player.side === 'enemy'), 'couldSince'),
+        damage: this.tracker.events.reduce((sum, hit) => sum + (!hit.incoming && hit.packetTime > since && this.teamLive.opposed(hit.targetId, this.owner) ? hit.amount : 0), 0) } : antiHeal.own;
+      let pick = fitThorns(this.penetration.woundsPick({ stop: own?.stop, physicalShare: localPhysicalShare, last: this.lastWoundsPart, role }), antiHeal.thorns?.missed);
+      this.lastWoundsPart = pick?.answer ?? null;
+      // Your own Thornmail is there already, so only another kind of item can add to it.
+      if (mine && pick?.line === 'thorns') pick = null;
+      if (pick) antiHeal.full = this.penetration.localFull;
+      if (second) {
+        const extra = pick && pick.fit !== 'poor' ? judgeSecondWounds(own, pick.line, this.secondShown) : null;
+        if (extra) antiHeal.asSecond = { ...extra, pick };
+      } else if (pick) {
+        antiHeal.pick = pick;
+        if (antiHeal.own) Object.assign(antiHeal.own, judgeOwnWounds(antiHeal.own, pick.line, this.woundsRare));
+      }
+      if (!second) this.woundsRare = !!antiHeal.own?.rare;
+    }
+    this.secondShown = !!antiHeal.asSecond;
+    const sources = this.healSources();
+    const antiShield = antiShieldAdvice(players, this.antiShieldHolders, {
+      aram: this.isAram,
+      localPhysicalShare,
+      localMelee: this.penetration.localMelee,
+      localCritBuilder: this.penetration.localCritBuilder,
+      localKind: this.penetration.localKind(localPhysicalShare, role),
+      last: this.lastAntiShield
+    });
+    this.lastAntiShield = antiShield;
+    return { players, ...(sources.length && { sources }), startedAt, duration, partial: startedAt > 0, aram: this.isAram,
       gaps: this.clockLoss || this.teamLiveLoss > 0 || (this.wire?.stats.missing || 0) > 0 || (this.wire?.stats.fragmentLoss || 0) > 0,
-      antiHeal: antiHealAdvice(players, this.antiHealHolders),
-      antiShield: antiShieldAdvice(players, this.antiShieldHolders, {
-        aram: this.isAram,
-        localPhysicalShare,
-        localMelee: this.penetration.localMelee,
-        localCritBuilder: this.penetration.localCritBuilder
-      }) };
+      antiHeal,
+      antiShield };
   }
   // Live enemy resistances and penetration value for the local player's damage split.
   penetrationSnapshot({
     antiHealRecommended = false,
     antiShieldRecommended = false,
     antiShieldForTeammate = false,
-    enemyHealing = null
+    enemyHealing = null,
+    role = null
   } = {}) {
     if (this.protocolError || this.ownerConflict || !this.owner) return null;
     const myTeam = this.teamLive.teams.get(this.owner);
@@ -685,9 +921,11 @@ export class DamageLive {
       antiHealRecommended,
       antiShieldRecommended,
       antiShieldForTeammate,
-      enemyHealing
+      enemyHealing,
+      role
     });
     if (!snap) return null;
+    snap.advice = this.penetrationHold.settle(this.lastGameTime, snap.advice, this.penetration.buildKey);
     return { ...snap,
       gaps: this.clockLoss || this.teamLiveLoss > 0 || (this.wire?.stats.missing || 0) > 0 || (this.wire?.stats.fragmentLoss || 0) > 0 };
   }
@@ -719,7 +957,9 @@ export class DamageLive {
     }
     const fights = meter.fights.slice(-10);
     for (const summary of [meter.total, meter.deathRecap, ...fights]) {
-      if (summary) summary.sources = labelSources(summary.sources, this.sourceNames);
+      if (!summary) continue;
+      summary.sources = labelSources(summary.sources, this.sourceNames);
+      if (summary.taken) summary.taken.attackers = this.nameParties(summary.taken.attackers, 'Unidentified attackers');
     }
     if (before) {
       const total = meter.total;

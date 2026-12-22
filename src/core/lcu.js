@@ -86,6 +86,8 @@ export class LcuClient {
       const req = https.request(options, (res) => {
         let data = '';
         res.setEncoding('utf8');
+        // The client can close in the middle of an answer. Without this the request never ends.
+        res.on('error', reject);
         res.on('data', (chunk) => {
           data += chunk;
         });
@@ -123,6 +125,40 @@ export class LcuClient {
 
   get(endpoint) {
     return this.request('GET', endpoint);
+  }
+
+  // Binary assets such as champion portraits. request() decodes text.
+  async getBuffer(endpoint, { maxBytes = 512 * 1024 } = {}) {
+    const credentials = this.getCredentials();
+    return await new Promise((resolve, reject) => {
+      const req = https.request({
+        hostname: '127.0.0.1',
+        port: credentials.port,
+        path: endpoint,
+        method: 'GET',
+        rejectUnauthorized: false,
+        timeout: 5000,
+        headers: { Authorization: `Basic ${Buffer.from(`riot:${credentials.password}`).toString('base64')}` }
+      }, (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error(`GET ${endpoint} failed with ${res.statusCode}`));
+          return;
+        }
+        const chunks = [];
+        let size = 0;
+        res.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > maxBytes) req.destroy(new Error(`GET ${endpoint} is too large`));
+          else chunks.push(chunk);
+        });
+        res.on('error', reject);
+        res.on('end', () => resolve(Buffer.concat(chunks)));
+      });
+      req.on('timeout', () => req.destroy(new Error(`GET ${endpoint} timed out`)));
+      req.on('error', (error) => { this.credentials = null; reject(error); });
+      req.end();
+    });
   }
 
   post(endpoint, body = {}) {

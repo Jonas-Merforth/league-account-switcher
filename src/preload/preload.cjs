@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('api', {
   startDamageRecording: (mode) => ipcRenderer.invoke('damage:record', mode),
   stopDamageRecording: () => ipcRenderer.invoke('damage:stop'),
   setDamageFightGap: (seconds) => ipcRenderer.invoke('damage:fight-gap', seconds),
+  getDamageIcons: (request) => ipcRenderer.invoke('damage:icons', request),
   openDamageFolder: (savedId) => ipcRenderer.invoke('damage:open-folder', savedId),
   listAccounts: () => ipcRenderer.invoke('accounts:list'),
   getStatus: () => ipcRenderer.invoke('accounts:status'),

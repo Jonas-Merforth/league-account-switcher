@@ -23,10 +23,12 @@ function damageNow(player, context) {
   return confirmed + (context.liveDamage ? amount(player.team.live?.champion) || 0 : 0);
 }
 
-// Damage taken at the same moment as the confirmed damage. Before the first
-// confirmed totals, health lost since tracking began stands in.
+// Damage taken now, so a death and the damage behind it count together. Before
+// the first confirmed totals, health lost since tracking began stands in.
 function damageTaken(player, context) {
-  return context.liveOnly ? amount(player.healing?.taken) : amount(player.team?.taken?.total);
+  if (context.liveOnly) return amount(player.healing?.taken);
+  const confirmed = amount(player.team?.taken?.total);
+  return confirmed === null ? null : confirmed + (context.liveDamage ? amount(player.team.live?.taken) || 0 : 0);
 }
 
 export const RANK_STATS = Object.freeze([
@@ -37,8 +39,8 @@ export const RANK_STATS = Object.freeze([
       const damage = damageNow(player, context);
       return damage !== null && player.gold?.gold > 0 ? damage / player.gold.gold : null;
     } },
-  { id: 'dmgKill', label: 'Dmg / kill', unit: 'damage per kill', format: 'whole',
-    title: 'Total champion damage divided by your kills. Players enter the ranking after their first kill.',
+  { id: 'dmgKill', label: 'Dmg / kill', unit: 'damage for each of your kills', format: 'whole',
+    title: 'Champion damage behind each of your kills. High means others finish the targets you set up, low means you finish them yourself. Players enter the ranking after their first kill.',
     needs: 'team damage and at least one kill on your team',
     value: (player, context) => {
       const damage = damageNow(player, context);
@@ -52,7 +54,7 @@ export const RANK_STATS = Object.freeze([
       // Live rows leave out the damage of champions who have dealt none yet.
       const dealt = context.liveOnly
         ? (player.team ? amount(player.team.live?.champion) ?? 0 : null)
-        : amount(player.team?.champion?.total);
+        : damageNow(player, context);
       const taken = damageTaken(player, context);
       return dealt !== null && taken > 0 ? dealt / taken : null;
     } },

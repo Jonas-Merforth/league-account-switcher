@@ -5,12 +5,17 @@
 // champion's current health. Health lost in an update, plus the healing
 // received since the previous one, is the damage that champion took.
 //
-// Checked against Match History by replaying four recorded games (ARAM
-// Mayhem and Summoner's Rift, 16.22 and 16.23). Recorded from the start,
-// the heals credited to each champion were within 3% of its totalHeal and
-// health lost within 7% of its totalDamageTaken, for allies and enemies.
+// Checked against Match History by replaying 150 full games (ARAM Mayhem and
+// Summoner's Rift, 16.22 to 16.24). Match History cuts every heal to a whole
+// number. With the same cut, the heals credited to each champion match its
+// totalHeal within 0.1%. Health lost is a median 4% below its totalDamageTaken,
+// and above it for champions who pay health, such as Vladimir and Soraka.
 const MIN_LOSS = 0.005;
 const MAX_UNITS = 4096;
+// Regeneration has no event of its own. It is the health gained beyond heals
+// and maximum health growth, in small steps while the champion is visible.
+const MAX_REGEN_STEP = 0.03;
+const REGEN_GAP_MS = 600;
 
 // An enemy is worth anti-heal once it has healed a meaningful amount during
 // champion combat (excluding jungle camps, fountain recalls, and passive
@@ -19,9 +24,36 @@ const MAX_UNITS = 4096;
 export const ANTI_HEAL_MIN_HEALING = 2000;
 export const ANTI_HEAL_MIN_TAKEN = 1500;
 export const ANTI_HEAL_MIN_SHARE = 0.25;
-export const ANTI_HEAL_MIN_COMBAT_SHARE = 0.20;
+// Fight healing includes regeneration, which Wounds cut by the same 40%.
+export const ANTI_HEAL_MIN_COMBAT_SHARE = 0.25;
 export const ANTI_HEAL_ALLY_TEAM_MIN_TAKEN = 4000;
 export const ANTI_HEAL_ALLY_TEAM_SHARE = 0.15;
+// A flagged champion stays flagged until it clearly drops below the line, so
+// the banner does not flicker while its share hovers around 20%.
+export const ANTI_HEAL_KEEP = 0.8;
+// What Wounds on your own hits would have stopped, as a share of your champion
+// damage. From here an 800 gold Wounds part pays for itself.
+export const OWN_WOUNDS_MIN_SHARE = 0.04;
+export const OWN_WOUNDS_MIN_HEALING = 300;
+// Below this, after enough damage to judge, a teammate should buy it instead.
+export const OWN_WOUNDS_LOW_SHARE = 0.03;
+export const OWN_WOUNDS_MIN_DAMAGE = 4000;
+// How each Wounds item is applied: your physical or magic damage, or basic attacks on you.
+const WOUND_LINES = ['physical', 'magic', 'thorns'];
+// Thornmail only wounds enemies who basic-attack its owner. In 39 recorded tank
+// games one on the player reached a median 19% of the healers' fight healing,
+// against about 26% for a damage dealer's item. Under 12% it does too little to
+// settle the advice. Once judged, only a clear change turns the answer around.
+export const THORNS_REACH = 0.12;
+export const THORNS_WEAK_REACH = 0.05;
+export const THORNS_CLEAR_REACH = 0.18;
+// A teammate's Thornmail can only be judged by how the healers fight you. In the
+// same games, healers with at most 5% of their damage from basic attacks were
+// reached in a median 6% of their healing, all others in 20% or more.
+export const THORNS_MIN_ATTACK_SHARE = 0.05;
+// A second Wounds item on the team is worth naming from this share of your
+// damage, and stays named until it falls below 80% of it.
+export const SECOND_WOUNDS_MIN_SHARE = 0.08;
 export const COMBAT_HEAL_WINDOW_MS = 5000;
 // Grievous Wounds lasts 3 seconds after the hit that applies it and cuts
 // healing by 40%. A fight heal counts as wounded when an ally who owns a Wounds
@@ -29,7 +61,10 @@ export const COMBAT_HEAL_WINDOW_MS = 5000;
 export const WOUND_WINDOW_MS = 3250;
 export const WOUND_HEAL_REDUCTION = 0.4;
 export const WOUND_MIN_SAMPLE = 1000;
-export const WOUND_LOW_COVERAGE = 0.5;
+// One Wounds owner usually covers a quarter to a third of the healing.
+export const WOUND_LOW_COVERAGE = 0.1;
+// Fight healing it takes to call the coverage low.
+export const WOUND_LOW_MIN_SAMPLE = 5000;
 
 // Wounds items on the current patch, for when League's item data is
 // unavailable. Mode variants (Arena, ARAM) add a prefix to the same ID.
@@ -80,9 +115,15 @@ export class HealingTracker {
     this.openTick = null;
     this.woundsActive = false;
     this.woundsTracked = false;
+    this.woundsSince = null;
   }
   // Fight healing is checked against Wounds only while an ally owns a Wounds item.
   trackWounds(active) {
+    if (active && !this.woundsActive) {
+      // A second item only gets credit for healing after the first one.
+      this.woundsSince = this.lastTime ?? -Infinity;
+      for (const unit of this.units.values()) unit.couldBefore = { ...unit.could };
+    }
     this.woundsActive = !!active;
     if (active) this.woundsTracked = true;
   }
@@ -92,15 +133,23 @@ export class HealingTracker {
     const unit = this.unit(id);
     if (unit) unit.woundAt = time;
   }
+  // Your own hit on this champion, or its basic attack on you: where your
+  // Wounds would have been, had you owned the matching item.
+  touch(id, time, line) {
+    if (!id || !Number.isFinite(time)) return;
+    const unit = this.unit(id);
+    if (unit && line in unit.touched) unit.touched[line] = time;
+  }
   unit(id) {
     let unit = this.units.get(id);
     if (!unit && this.units.size < MAX_UNITS) {
       this.units.set(id, unit = {
-        health: null, pending: 0, received: 0, combatReceived: 0,
+        health: null, healthAt: null, maxHealth: null, pending: 0, received: 0, combatReceived: 0, regen: 0, combatRegen: 0,
         lost: 0, combatLost: 0, lastChampMarker: null,
         shields: [0, 0, 0], decay: [0, 0, 0], marker: false,
         shieldAbsorbed: 0, shieldReceived: 0,
-        woundAt: null, woundEligible: 0, woundApplied: 0
+        woundAt: null, woundEligible: 0, woundApplied: 0,
+        touched: { physical: null, magic: null, thorns: null }, could: { physical: 0, magic: 0, thorns: 0 }, couldBefore: null
       });
     }
     return unit;
@@ -133,13 +182,29 @@ export class HealingTracker {
       target.received += amount;
       if (combat) target.combatReceived += amount;
       target.pending += amount;
-      if (combat && this.woundsActive) {
-        target.woundEligible += amount;
-        const since = target.woundAt === null ? null : eventTime - target.woundAt;
-        if (since !== null && since >= 0 && since <= WOUND_WINDOW_MS) target.woundApplied += amount;
-      }
+      if (combat) this.noteWoundable(target, amount, eventTime);
     }
     this.events++;
+  }
+  // Fight healing or regeneration, checked against the Wounds on this champion
+  // and against the ones your own hits could have applied.
+  noteWoundable(unit, amount, time) {
+    const within = (at) => at !== null && time - at >= 0 && time - at <= WOUND_WINDOW_MS;
+    const wounded = this.woundsActive && within(unit.woundAt);
+    if (this.woundsActive) {
+      unit.woundEligible += amount;
+      if (wounded) unit.woundApplied += amount;
+    }
+    if (!wounded) for (const line of WOUND_LINES) if (within(unit.touched[line])) unit.could[line] += amount;
+  }
+  noteRegeneration(unit, id, gained, maxHealth, time) {
+    if (!(unit.health > 0) || !(maxHealth > 0) || !Number.isFinite(time) || unit.healthAt === null || time - unit.healthAt > REGEN_GAP_MS) return;
+    const amount = gained - Math.max(0, maxHealth - (unit.maxHealth ?? maxHealth));
+    if (!(amount > MIN_LOSS) || amount > maxHealth * MAX_REGEN_STEP) return;
+    unit.regen += amount;
+    if (!this.inChampionCombat(id, time)) return;
+    unit.combatRegen += amount;
+    this.noteWoundable(unit, amount, time);
   }
   // Shield grant events (schema 0x8f7f3f4e): kind 242 is granter-owned and
   // kind 241 is target-owned. Track granted (self/allies) and received without
@@ -201,6 +266,7 @@ export class HealingTracker {
     const unit = this.unit(record.id);
     if (!unit) return;
     let hpLost = false;
+    const maxHealth = record.maxHealth > 0 ? record.maxHealth : unit.maxHealth;
     if (Number.isFinite(record.health) && record.health >= 0) {
       if (unit.health !== null) {
         const lost = unit.health - record.health + unit.pending;
@@ -208,31 +274,38 @@ export class HealingTracker {
           unit.lost += lost;
           if (this.inChampionCombat(record.id, packetTime)) unit.combatLost += lost;
           if (lost > MIN_SHIELD_DROP) hpLost = true;
-        }
+        } else this.noteRegeneration(unit, record.id, -lost, maxHealth, packetTime);
       }
       unit.health = record.health;
+      unit.healthAt = packetTime;
       unit.pending = 0;
     }
+    unit.maxHealth = maxHealth;
+    this.applyShields(unit, record, hpLost);
+  }
+  // Counts what hits took from a champion's shields. A hit that breaks a shield
+  // also costs health, so a shield that ends without that has run out.
+  applyShields(unit, record, hpLost) {
     for (let index = 0; index < SHIELD_KEYS.length; index++) {
       const now = record[SHIELD_KEYS[index]];
       if (!Number.isFinite(now) || now < 0) continue;
       const before = unit.shields[index];
+      const ended = now <= MIN_SHIELD_DROP;
       if (before > now + MIN_SHIELD_DROP) {
         const drop = before - now;
         if (unit.marker || hpLost) {
           // Discount smooth natural decay on decaying shields when the shield
           // didn't break into HP loss.
-          const absorbed = !hpLost && now > MIN_SHIELD_DROP && unit.decay[index] > 0
-            ? Math.max(0, drop - unit.decay[index]) : drop;
+          const absorbed = hpLost ? drop : ended ? 0 : Math.max(0, drop - unit.decay[index]);
           if (absorbed > MIN_LOSS) {
             unit.shieldAbsorbed += absorbed;
             this.shieldEvents++;
           }
-          if (now <= MIN_SHIELD_DROP) unit.decay[index] = 0;
+          if (ended) unit.decay[index] = 0;
         } else {
-          unit.decay[index] = now > MIN_SHIELD_DROP ? drop : 0;
+          unit.decay[index] = ended ? 0 : drop;
         }
-      } else if (now > before + MIN_SHIELD_DROP || now <= MIN_SHIELD_DROP) {
+      } else if (now > before + MIN_SHIELD_DROP || ended) {
         unit.decay[index] = 0;
       }
       unit.shields[index] = now;
@@ -260,6 +333,14 @@ export class HealingTracker {
       result.combatAllies = combatAllies;
       result.combatReceived = unit?.combatReceived || 0;
       result.combatTaken = unit?.combatLost || 0;
+      if (unit?.combatRegen > 0) result.combatRegen = unit.combatRegen;
+    }
+    if (unit?.regen > 0) result.regen = unit.regen;
+    if (unit && WOUND_LINES.some((line) => unit.could[line] > 0)) result.could = { ...unit.could };
+    // Healing since your team's first Wounds item that nobody had wounded yet.
+    if (this.woundsActive && result.could) {
+      const since = Object.fromEntries(WOUND_LINES.map((line) => [line, unit.could[line] - (unit.couldBefore?.[line] || 0)]));
+      if (WOUND_LINES.some((line) => since[line] > 0)) result.couldSince = since;
     }
     if (this.woundsTracked) {
       result.woundEligible = unit?.woundEligible || 0;
@@ -302,7 +383,7 @@ export function isAntiHealItem(id, ids) {
 export function antiShieldItemIds(items) {
   if (!Array.isArray(items)) return null;
   const ids = items.filter((item) => Number.isSafeInteger(item?.id) && typeof item.description === 'string' &&
-    /(?:shield reaver|reduces?[^.<]*shields?|shields?[^.<]*reduced)/i.test(item.description)).map((item) => item.id);
+    /shield reaver|reduces?\s+(?:any\s+|all\s+|enemy\s+)?shields?/i.test(item.description.replace(/<[^>]+>/g, ''))).map((item) => item.id);
   return ids.length ? ids : null;
 }
 
@@ -326,7 +407,7 @@ export function healedBack(player) {
 }
 
 function combatHealingReceived(player) {
-  if (Number.isFinite(player?.combatReceived)) return player.combatReceived;
+  if (Number.isFinite(player?.combatReceived)) return player.combatReceived + (player.combatRegen || 0);
   return player?.combatTotal || 0;
 }
 
@@ -345,34 +426,87 @@ export function shieldedShare(player, minIncoming = ANTI_SHIELD_RULES.classic.un
   return incoming >= minIncoming ? absorbed / incoming : null;
 }
 
+// Healing Wounds would have stopped, by the kind of item that would have done it.
+export function stoppable(players, key) {
+  return Object.fromEntries(WOUND_LINES.map((line) =>
+    [line, players.reduce((sum, player) => sum + (player[key]?.[line] || 0), 0) * WOUND_HEAL_REDUCTION]));
+}
+
+// How much of the healers' fight healing a Thornmail on you reaches: heals after
+// their basic attacks on you, plus what your own Thornmail already cut, at full
+// size. Healing a teammate's item wounds is left out. Null until there is
+// enough to judge.
+function thornsReach(healers, ownThorns) {
+  let fight = 0;
+  let reached = 0;
+  for (const player of healers) {
+    const applied = player.woundApplied || 0;
+    const full = ownThorns ? applied / (1 - WOUND_HEAL_REDUCTION) : 0;
+    fight += combatHealingReceived(player) - applied + full;
+    reached += (player.could?.thorns || 0) + full;
+  }
+  return fight >= WOUND_MIN_SAMPLE ? reached / fight : null;
+}
+
 // Enemies that are healed back a large part of their damage during champion
 // combat (or backline enchanters who heal teammates for a large share of team
 // combat damage taken), and the players on your team who already apply Wounds.
 // Falls back to total healing / total taken when combat-window totals are absent.
 // Once your team owns Wounds, `wounds` says how much of the enemy's fight
 // healing it actually covered.
-export function antiHealAdvice(players, holders = []) {
+// `flagged` holds the names flagged last time. `thornsMissed` (null before the
+// first verdict) and `thornsOpen` say how Thornmail was judged then, so the
+// answer does not flip at the line.
+// `own` is your champion damage, which turns the healing your hits could have
+// cut into a share you can judge.
+export function antiHealAdvice(players, holders = [], { flagged = null, ownDamage = null, thornsMissed = null, thornsOpen = false } = {}) {
   const enemies = players.filter((player) => player.side === 'enemy');
   const hasCombat = enemies.some((player) => Number.isFinite(player.combatTaken) &&
     (Number.isFinite(player.combatReceived) || Number.isFinite(player.combatTotal)));
   const enemyTeamTaken = enemies.reduce((sum, player) => sum + (hasCombat ? (player.combatTaken || 0) : (player.taken || 0)), 0);
   const minShare = hasCombat ? ANTI_HEAL_MIN_COMBAT_SHARE : ANTI_HEAL_MIN_SHARE;
   const healers = enemies.map((player) => {
+    const keep = flagged?.has(player.name) ? ANTI_HEAL_KEEP : 1;
     const healAmount = hasCombat ? combatHealingReceived(player) : healingReceived(player);
     const share = hasCombat ? combatHealedBack(player) : healedBack(player);
-    if (healAmount >= ANTI_HEAL_MIN_HEALING && share >= minShare) {
+    if (healAmount >= ANTI_HEAL_MIN_HEALING && share >= minShare * keep) {
       return { name: player.name, total: healAmount, share };
     }
     const allies = hasCombat ? (player.combatAllies || 0) : (player.allies || 0);
     if (allies >= ANTI_HEAL_MIN_HEALING && enemyTeamTaken >= ANTI_HEAL_ALLY_TEAM_MIN_TAKEN &&
-        allies / enemyTeamTaken >= ANTI_HEAL_ALLY_TEAM_SHARE) {
+        allies / enemyTeamTaken >= ANTI_HEAL_ALLY_TEAM_SHARE * keep) {
       return { name: player.name, total: allies, share: allies / enemyTeamTaken, teamHealer: true };
     }
     return null;
   }).filter(Boolean).sort((a, b) => b.total - a.total);
   const owners = holders.filter((holder) => holder.side === 'ally')
-    .map(({ name, item, you }) => ({ name, item, you: !!you }));
-  const advice = { healers, owners, recommended: healers.length > 0 && !owners.length, combat: hasCombat };
+    .map(({ name, item, you, reflect }) => ({ name, item, you: !!you, ...(reflect && { reflect: true }) }));
+  // Thornmail only wounds champions who basic-attack its owner. Yours is judged
+  // by how much of the healing it reaches, a teammate's by how the healers fight
+  // you. A healer who has barely hit you counts as an attacker.
+  const flaggedHealed = enemies.filter((player) => healers.some((healer) => !healer.teamHealer && healer.name === player.name));
+  const healed = flaggedHealed.length ? flaggedHealed : enemies;
+  const healing = (list) => list.reduce((sum, player) => sum + (hasCombat ? combatHealingReceived(player) : healingReceived(player)), 0);
+  const reflectOnly = owners.length > 0 && owners.every((owner) => owner.reflect);
+  const mine = owners.some((owner) => owner.you);
+  const reach = thornsReach(healed, reflectOnly && mine);
+  const missed = reach !== null && reach < (thornsMissed === null ? THORNS_REACH : thornsMissed ? THORNS_CLEAR_REACH : THORNS_WEAK_REACH);
+  const teammateReaches = owners.some((owner) => !owner.you) &&
+    healing(healed.filter((player) => (player.attackShare ?? 1) > THORNS_MIN_ATTACK_SHARE)) >= healing(healed) * (thornsOpen ? 0.6 : 0.4);
+  const thornsOnly = healers.length > 0 && reflectOnly && (!mine || missed) && !teammateReaches;
+  const advice = { healers, owners, recommended: healers.length > 0 && (!owners.length || thornsOnly), combat: hasCombat,
+    // With only your own Thornmail on the team, a damage dealer has to add the rest.
+    ...(thornsOnly && { thornsOnly, ...(owners.length === 1 && mine && { ownReflectOnly: true }) }) };
+  // Next to an item of yours that wounds on hit, Thornmail makes no difference.
+  if (healers.length > 0 && reach !== null && (!mine || reflectOnly)) advice.thorns = { reach, missed };
+  // Wounds items on the enemy team cut your own healing.
+  const enemyOwners = holders.filter((holder) => holder.side === 'enemy')
+    .map(({ name, item, reflect }) => ({ name, item, ...(reflect && { reflect: true }) }));
+  if (enemyOwners.length) advice.enemyOwners = enemyOwners;
+  // Healing your own hits could have cut so far, by the kind of item that would have done it.
+  if (ownDamage > 0 && enemies.some((player) => player.could)) {
+    advice.own = { stop: stoppable(enemies, 'could'), damage: ownDamage };
+  }
   // Coverage only counts the flagged healers: incidental healing on the rest of
   // the enemy team is not what anti-heal was bought for.
   const healerNames = new Set(healers.map((healer) => healer.name));
@@ -387,7 +521,9 @@ export function antiHealAdvice(players, holders = []) {
     advice.wounds = {
       coverage,
       unwounded,
-      low: coverage < WOUND_LOW_COVERAGE,
+      // Heals under Wounds arrive at 60% of their size.
+      stopped: appliedFull - applied,
+      low: coverage < WOUND_LOW_COVERAGE && eligible >= WOUND_LOW_MIN_SAMPLE,
       // A teammate's Thornmail is credited for every hit on them, abilities
       // included, so the figure is a ceiling.
       upperBound: holders.some((holder) => holder.side === 'ally' && holder.reflect && !holder.you),
@@ -398,15 +534,43 @@ export function antiHealAdvice(players, holders = []) {
   return advice;
 }
 
+// Whether one Wounds item is worth its gold on your own hits. `wasRare` keeps
+// the answer steady while the share sits near the line.
+export function judgeOwnWounds({ stop, damage }, line, wasRare = false) {
+  const stopped = stop?.[line] || 0;
+  const share = damage > 0 ? stopped / damage : 0;
+  return { line, stopped, share,
+    worthIt: stopped >= OWN_WOUNDS_MIN_HEALING && share >= OWN_WOUNDS_MIN_SHARE,
+    rare: damage >= OWN_WOUNDS_MIN_DAMAGE && share < (wasRare ? OWN_WOUNDS_MIN_SHARE : OWN_WOUNDS_LOW_SHARE) };
+}
+
+// What your own Wounds item would add next to a teammate's. `shown` keeps the
+// note steady while the share sits near the line.
+export function judgeSecondWounds({ stop, damage }, line, shown = false) {
+  const stopped = stop?.[line] || 0;
+  if (!(damage >= OWN_WOUNDS_MIN_DAMAGE) || stopped < OWN_WOUNDS_MIN_HEALING) return null;
+  const share = stopped / damage;
+  return share >= SECOND_WOUNDS_MIN_SHARE * (shown ? ANTI_HEAL_KEEP : 1) ? { line, stopped, share } : null;
+}
+
+// Thornmail only fits a tank it reaches the healers through. Otherwise a damage
+// dealer should buy the Wounds item, and the page can say why.
+export function fitThorns(pick, missed) {
+  if (pick?.line !== 'thorns') return pick ?? null;
+  const { reason, ...rest } = pick;
+  return missed ? { ...rest, fit: 'poor', reason: 'rarely-attacked' } : { ...rest, fit: 'good' };
+}
+
 // Anti-shield (Serpent's Fang) advice using mode-aware team and single-carry
 // thresholds on absorbed shield damage and shield share of incoming damage.
 // Ranged champions (35% shield cut vs 50% melee) and crit carries need a higher
 // shield share before Serpent's Fang beats core damage items, so mid-level
-// shielding recommends it for a melee AD ally first.
+// shielding recommends it for a melee AD ally first. `last` is the previous
+// answer, so the line does not blink while a share sits near a threshold.
 export function antiShieldAdvice(
   players,
   holders = [],
-  { aram = false, localPhysicalShare = null, localMelee = null, localCritBuilder = false } = {}
+  { aram = false, localPhysicalShare = null, localMelee = null, localCritBuilder = false, localKind = null, last = null } = {}
 ) {
   const rules = aram ? ANTI_SHIELD_RULES.aram : ANTI_SHIELD_RULES.classic;
   const enemies = players.filter((player) => player.side === 'enemy');
@@ -414,16 +578,19 @@ export function antiShieldAdvice(
   const teamTaken = enemies.reduce((sum, player) => sum + (player.taken || 0), 0);
   const teamIncoming = teamTaken + teamAbsorbed;
   const teamShare = teamIncoming > 0 ? teamAbsorbed / teamIncoming : 0;
+  // Once shown, the advice stays until the share is clearly below the line.
+  const line = (value, shown) => value * (shown ? ANTI_HEAL_KEEP : 1);
   const teamTriggered = teamAbsorbed >= rules.teamMinAbsorbed &&
     teamIncoming >= rules.teamMinIncoming &&
-    teamShare >= rules.teamMinShare;
+    teamShare >= line(rules.teamMinShare, last?.teamTriggered);
 
   const flagged = enemies.filter((player) => {
     const absorbed = player.shieldAbsorbed || 0;
     const share = shieldedShare(player, rules.unitMinIncoming);
     if (share === null) return false;
     const teamContrib = teamIncoming > 0 ? absorbed / teamIncoming : 1;
-    return absorbed >= rules.unitMinAbsorbed && share >= rules.unitMinShare && teamContrib >= rules.unitMinTeamShare;
+    const shown = !!last?.flaggedNames?.includes(player.name);
+    return absorbed >= rules.unitMinAbsorbed && share >= line(rules.unitMinShare, shown) && teamContrib >= line(rules.unitMinTeamShare, shown);
   }).sort((a, b) => (b.shieldAbsorbed || 0) - (a.shieldAbsorbed || 0));
 
   const topContributors = (flagged.length ? flagged : enemies.filter((player) => (player.shieldAbsorbed || 0) >= 1000)
@@ -442,15 +609,16 @@ export function antiShieldAdvice(
 
   let forTeammate = false;
   let forTeammateReason = null;
-  if (localPhysicalShare !== null && localPhysicalShare < 0.4) {
+  if (['tank', 'mage', 'enchanter'].includes(localKind) || (localPhysicalShare !== null && localPhysicalShare < 0.4)) {
     forTeammate = true;
     forTeammateReason = 'ap';
   } else if (localMelee === false) {
+    const wasMine = !!last?.triggered && !last.forTeammate;
     const rangedTeamCutoff = rules.rangedTeamMinShare + (localCritBuilder ? 0.04 : 0);
     const rangedTeamMet = teamAbsorbed >= rules.teamMinAbsorbed &&
       teamIncoming >= rules.teamMinIncoming &&
-      teamShare >= rangedTeamCutoff;
-    const rangedUnitMet = flagged.some((player) => (shieldedShare(player, rules.unitMinIncoming) || 0) >= rules.rangedUnitMinShare);
+      teamShare >= line(rangedTeamCutoff, wasMine);
+    const rangedUnitMet = flagged.some((player) => (shieldedShare(player, rules.unitMinIncoming) || 0) >= line(rules.rangedUnitMinShare, wasMine));
     if (!rangedTeamMet && !rangedUnitMet) {
       forTeammate = true;
       forTeammateReason = 'melee';

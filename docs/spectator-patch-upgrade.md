@@ -866,6 +866,10 @@ and runs against synthetic keyframes.
     correcting `typeBytes[2]`'s final XOR from `0x7f` with `cont=0` to `255`
     with standard `cont=128` to match `0x1010447a0`) verified all 24 captured
     Rift turrets cleanly (`{ 100: 0, 200: 0 }`).
+  - **Minion counts read from the stat block:** the live tab now takes each
+    player's exact CS from the keyframe (lane minions `0x3c`, neutral minions
+    `0x40`, both floats) next to gold earned and spent. The offsets are the ones
+    the friend score uses and did not move on 16.24.
   - **Still pending:** Live Summoner's Rift observer keyframes with destroyed
     towers (Solo/Flex/Draft), `verifyLivePatch.mjs` on real Rift keyframes,
     and a same-clock visible friend scoreboard check.

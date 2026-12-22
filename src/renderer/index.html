@@ -180,50 +180,55 @@
   </div>
 
   <main class="content">
-    <section id="damageTabPanel" class="tab-panel damage-panel hidden">
-      <div class="damage-head">
-        <div class="damage-heading">
-          <h2>Live Stats</h2>
-          <p id="damageCoverage" class="damage-sub" aria-live="polite">Start tracking to see your live stats.</p>
+    <section id="damageTabPanel" class="tab-panel damage-panel hidden" data-view="detailed">
+      <h2 class="visually-hidden">Live Stats</h2>
+      <div class="damage-top">
+      <div class="damage-toolbar">
+        <div id="damageStatus" class="damage-status" data-state="off">
+          <span class="damage-dot" aria-hidden="true"></span>
+          <span class="damage-status-text" role="status" aria-live="polite"><span id="damageRecordingStatus">Not recording</span><span id="damageGameTime" class="damage-status-meta"></span></span>
+        </div>
+        <div class="damage-seg damage-view-seg" role="radiogroup" aria-label="Live Stats view">
+          <label title="One screen with the few numbers that matter right now. Made for a second monitor."><input type="radio" name="damageLayout" value="compact"><span>Compact</span></label>
+          <label title="Every card with its full breakdown."><input type="radio" name="damageLayout" value="detailed" checked><span>Detailed</span></label>
         </div>
         <button id="damageToggle" class="btn primary" type="button">Start tracking</button>
       </div>
-      <div id="damageStatus" class="damage-status" data-state="off">
-        <span class="damage-dot" aria-hidden="true"></span>
-        <span class="damage-status-text" role="status" aria-live="polite"><span id="damageRecordingStatus">Not recording</span><span id="damageGameTime" class="damage-status-meta"></span></span>
-        <button id="damageFolder" class="damage-link" type="button" disabled title="Open the recording folder">Open folder</button>
-      </div>
-      <div class="damage-controls">
-        <label class="damage-select damage-mode-select">Tracking mode
+      <div class="damage-options">
+        <label class="damage-select damage-game-select"><span>Game</span>
+          <select id="damageHistory">
+            <option value="">Current / latest</option>
+          </select>
+        </label>
+        <label id="damageRecordingSelect" class="damage-select hidden"><span>Recording</span>
+          <select id="damageRecording"></select>
+        </label>
+        <label class="damage-select damage-mode-select" title="Always on records every match until you stop it. Next game stops after one match."><span>Track</span>
           <select id="damageMode">
             <option value="always">Always on</option>
             <option value="next">Next game</option>
           </select>
         </label>
-        <label class="damage-select">Tracked game
-          <select id="damageHistory">
-            <option value="">Current / latest</option>
-          </select>
-        </label>
-        <label id="damageRecordingSelect" class="damage-select hidden">Recording
-          <select id="damageRecording"></select>
-        </label>
-      </div>
-      <div class="damage-controls">
         <div class="damage-seg" role="radiogroup" aria-label="Damage targets">
-          <label><input type="radio" name="damageTargets" value="champion" checked><span>Champions</span></label>
-          <label><input type="radio" name="damageTargets" value="all"><span>All targets</span></label>
+          <label title="Count your damage to enemy champions only."><input type="radio" name="damageTargets" value="champion" checked><span>Champions</span></label>
+          <label title="Count minions, monsters, turrets and champions."><input type="radio" name="damageTargets" value="all"><span>All targets</span></label>
         </div>
         <div class="damage-bulk-actions">
           <button id="damageCollapseAll" class="damage-link" type="button" title="Collapse all cards to their summary">Collapse all</button>
           <button id="damageExpandAll" class="damage-link" type="button" title="Expand all cards to show full breakdowns">Expand all</button>
+          <button id="damageFolder" class="damage-link" type="button" disabled title="Open the recording folder">Open folder</button>
         </div>
       </div>
+      </div>
+      <p id="damageCoverage" class="damage-sub" aria-live="polite">Start tracking to see your live stats.</p>
       <div id="damageAdvice" class="damage-advice hidden" role="status" aria-label="Item advice"></div>
+      <div id="damageObjectives" class="objectives hidden" aria-label="Next objectives"></div>
+      <div id="damageGlance" class="glance hidden"></div>
+      <div id="damageCards" class="damage-cards">
       <article id="damageTotal" class="damage-card">
         <header class="damage-card-head">
           <h3>Tracked game</h3>
-          <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source">Reported</span></span>
+          <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source">Exact</span></span>
         </header>
         <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
         <div class="damage-types hidden">
@@ -237,7 +242,7 @@
       <article id="damageFight" class="damage-card">
         <header class="damage-card-head">
           <h3 id="damageFightTitle">Latest fight</h3>
-          <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source">Reported</span></span>
+          <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source">Estimate</span></span>
         </header>
         <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
         <div class="damage-types hidden">
@@ -246,6 +251,10 @@
         </div>
         <ol class="damage-breakdown"></ol>
         <button class="damage-link damage-more hidden" type="button" aria-expanded="false"></button>
+        <div class="fight-taken hidden">
+          <div class="damage-team-head"><span class="fight-taken-title">Who hit you</span><b></b></div>
+          <ol class="damage-breakdown"></ol>
+        </div>
         <p class="damage-empty">No champion fight yet.</p>
         <footer class="damage-card-foot"><label for="damageFightGap" title="Only affects the live estimate. League supplies the fight time when a Death Recap arrives.">New fight after <input id="damageFightGap" type="number" min="1" max="60" step="1" value="10"> s without combat</label></footer>
       </article>
@@ -257,10 +266,11 @@
         <div class="damage-controls">
           <div class="damage-seg" role="radiogroup" aria-label="Team damage measurement">
             <label title="Compare each champion’s damage across the match, including poke. Final totals come from Match History."><input type="radio" name="teamDamageView" value="match" checked><span>Full match</span></label>
-            <label title="See totals for finishing hits and damage League credits to assisters on recorded champion kills."><input type="radio" name="teamDamageView" value="takedowns"><span>Takedowns</span></label>
+            <label title="Compare who dealt the damage on champion kills, over the last 20 seconds before each kill."><input type="radio" name="teamDamageView" value="takedowns"><span>Takedowns</span></label>
           </div>
         </div>
         <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-place-of hidden"></span><span class="damage-rate"></span></div>
+        <div class="damage-type-legend damage-team-legend hidden"><span data-type="physical">Physical</span><span data-type="magic">Magic</span><span data-type="true">True</span><span data-type="live" class="hidden" title="Damage since the last confirmed totals. League has not said yet which type it was.">Just now, type not known yet</span><span data-type="final-hit" class="hidden" title="League reports no damage type for what a killer dealt.">On own kills, type not known</span></div>
         <div class="damage-team-list"></div>
         <p class="damage-empty">Start tracking to compare your damage with your team.</p>
       </article>
@@ -272,7 +282,7 @@
         <div class="damage-controls">
           <div class="damage-seg" role="radiogroup" aria-label="Gold view">
             <label title="Compare every opposing lane side by side, plus the total team gold bar."><input type="radio" name="goldView" value="team" checked><span>All players</span></label>
-            <label title="Keep the team gold bar on top and show only you against your lane opponent."><input type="radio" name="goldView" value="compact"><span>Compact</span></label>
+            <label title="Keep the team gold bar on top and show only you against your lane opponent."><input type="radio" name="goldView" value="compact"><span>Only you</span></label>
           </div>
         </div>
         <div class="gold-team-box hidden">
@@ -290,7 +300,7 @@
       <article id="damageHealing" class="damage-card">
         <header class="damage-card-head">
           <h3>Healing &amp; shields</h3>
-          <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source hidden">Reported</span></span>
+          <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source hidden">Exact</span></span>
         </header>
         <div class="damage-controls">
           <div class="damage-seg" role="radiogroup" aria-label="Healing and shields view">
@@ -301,10 +311,34 @@
         <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
         <div class="damage-antiheal hidden" role="status"><strong class="damage-antiheal-title"></strong><span class="damage-antiheal-text"></span></div>
         <div class="damage-antiheal damage-antishield hidden" role="status"><strong class="damage-antishield-title"></strong><span class="damage-antishield-text"></span></div>
-        <div class="damage-type-legend damage-heal-legend hidden"><span data-type="heal-self">Self-healing</span><span data-type="heal-allies">From teammates</span><span class="damage-heal-legend-note" title="Rows count the whole game, jungle camps and base included. Anti-heal advice counts champion fights only, so its numbers can differ.">% = healed back, whole game</span></div>
-        <div class="damage-type-legend damage-shield-legend hidden"><span data-type="shield-absorbed">Absorbed</span><span class="damage-heal-legend-note">% = incoming damage blocked by shields</span></div>
+        <details class="heal-sources hidden">
+          <summary title="Every heal you received, by the ability, item or teammate behind it. Regeneration is not part of it."></summary>
+          <ol class="damage-breakdown"></ol>
+        </details>
+        <div class="damage-type-legend damage-heal-legend hidden"><span data-type="heal-self">Self-healing</span><span data-type="heal-allies" title="Healing from teammates and other units. Health packs, the base and jungle camps count as self-healing.">From others</span><span class="damage-heal-legend-note" title="Healing received within 5 seconds of champion combat, as a share of the damage taken in it. Jungle camps and base are left out. Hover a row for the whole game.">% = healed back in fights</span></div>
+        <div class="damage-type-legend damage-shield-legend hidden"><span data-type="shield-absorbed">Absorbed</span><span class="damage-heal-legend-note" title="How much of the damage aimed at this champion was absorbed by shields.">% = share of the damage aimed at them</span></div>
         <div class="damage-team-list"></div>
         <p class="damage-empty">Start tracking to see everyone’s healing and shields.</p>
+      </article>
+      <article id="damageDefense" class="damage-card">
+        <header class="damage-card-head">
+          <h3>Defense</h3>
+          <span class="damage-chips"><span class="damage-chip damage-live hidden">Live</span><span class="damage-chip damage-source hidden" title="Worked out from every hit enemy champions land on you, including the part that was blocked.">Estimate</span></span>
+        </header>
+        <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
+        <div class="damage-antiheal damage-defense-advice hidden" role="status"><strong class="damage-defense-advice-title"></strong><span class="damage-defense-advice-text"></span></div>
+        <div class="defense-body hidden">
+          <div class="damage-team-head" title="The damage enemy champions throw at you before your Armor, Magic Resist and shields. The Damage taken card shows what got through."><span>Thrown at you, before your resistances</span></div>
+          <div class="damage-types defense-split">
+            <div class="damage-type-bar" aria-hidden="true"><i data-type="physical"></i><i data-type="magic"></i><i data-type="true"></i></div>
+            <div class="damage-type-legend"><span data-type="physical">Physical <b></b></span><span data-type="magic">Magic <b></b></span><span data-type="true">True <b></b></span><span class="damage-type-note defense-attacks" title="Armor items such as Plated Steelcaps and Frozen Heart cut basic attacks. Randuin’s Omen cuts crits."></span></div>
+          </div>
+          <div class="damage-team-head" title="How much longer you last against the damage of this game with 1,000 gold more of one stat."><span>What 1,000 gold gives you</span><span>You last</span></div>
+          <ol class="damage-breakdown defense-stats"></ol>
+          <div class="damage-team-head defense-items-head" title="The best items by survival for their price. Parts you already own are taken off the price."><span class="defense-items-title">Best items for you</span><span>Price · You last</span></div>
+          <ol class="damage-breakdown defense-items"></ol>
+        </div>
+        <p class="damage-empty">Play a tank or bruiser to see which resistance and which item keep you alive longest.</p>
       </article>
       <article id="damagePen" class="damage-card">
         <header class="damage-card-head">
@@ -318,7 +352,7 @@
           </div>
         </div>
         <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
-        <div class="damage-antiheal damage-pen-advice hidden" role="status"><strong class="damage-pen-advice-title"></strong><span class="damage-pen-advice-text"></span></div>
+        <div class="damage-antiheal damage-pen-advice hidden" role="status"><strong class="damage-pen-advice-title"></strong><span class="damage-pen-advice-text"></span><small class="damage-pen-advice-detail"></small></div>
         <div class="damage-type-legend damage-pen-legend hidden"><span class="pen-legend-primary"></span><span class="pen-legend-secondary hidden"></span><span class="damage-heal-legend-note pen-legend-note"></span></div>
         <ol class="damage-breakdown pen-enemy-list"></ol>
         <p class="damage-empty">Start tracking to see enemy Armor, MR, and penetration value.</p>
@@ -326,7 +360,7 @@
       <article id="damageTaken" class="damage-card">
         <header class="damage-card-head">
           <h3>Damage taken</h3>
-          <span class="damage-chips"><span class="damage-chip damage-source hidden">Reported</span></span>
+          <span class="damage-chips"><span class="damage-chip damage-source hidden" title="Every hit on you as League reports it.">Exact</span></span>
         </header>
         <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
         <div class="damage-types hidden">
@@ -336,7 +370,7 @@
         <ol class="damage-breakdown"></ol>
         <p class="damage-empty">No damage taken yet.</p>
         <footer class="damage-card-foot damage-attack-share hidden">
-          <span class="damage-attack-title" title="Basic attacks include effects that ride on an attack, such as on-hit items. Everything else is abilities, burns, items and runes.">Damage from enemy champions</span>
+          <span class="damage-attack-title" title="Basic attacks are the attacks themselves, also when an ability empowers them. This is the part Plated Steelcaps cut. On-hit items, burns, items and runes count as effects.">Damage from enemy champions</span>
           <div class="damage-type-bar" aria-hidden="true"><i data-type="attack"></i><i data-type="ability"></i></div>
           <div class="damage-type-legend"><span data-type="attack">Basic attacks <b></b></span><span data-type="ability">Abilities &amp; effects <b></b></span></div>
         </footer>
@@ -344,7 +378,7 @@
       <article id="damageDealt" class="damage-card">
         <header class="damage-card-head">
           <h3>Damage dealt</h3>
-          <span class="damage-chips"><span class="damage-chip damage-source hidden">Reported</span></span>
+          <span class="damage-chips"><span class="damage-chip damage-source hidden" title="Every hit you land as League reports it.">Exact</span></span>
         </header>
         <div class="damage-figure"><strong class="damage-value">—</strong><span class="damage-rate"></span></div>
         <div class="damage-types hidden">
@@ -366,18 +400,23 @@
         <ol class="damage-breakdown"></ol>
         <p class="damage-empty">Start tracking to see how you rank on your team.</p>
       </article>
+      </div>
       <details class="damage-about">
         <summary>About the capture</summary>
         <p>Start tracking before entering a match to capture its opening. Next game stops after one match. Always on waits for each new match until you stop tracking or quit the app.</p>
-        <p>Windows asks for administrator permission when you start tracking. Use Tracked game to reopen saved games.</p>
+        <p>Windows asks for administrator permission when you start tracking. Use Game to reopen saved games.</p>
         <p id="damageRetentionDetails"></p>
         <p>Damage is counted the way League counts it, including overkill, so totals match the end-of-game stats.</p>
         <p>Latest fight follows the rules behind League’s Death Recap, up to 45 seconds back. Hits less than 10 seconds apart belong to the same fight, and other damage you take can connect two exchanges. An ultimate or summoner spell used up to 20 seconds before the first hit starts the fight early. Only your damage to champions counts toward the total. When League sends a Death Recap, its fight time replaces the estimate.</p>
-        <p>Full match compares everyone at the same spectator timestamp and uses Match History after the game. Takedowns updates from your own client when a champion dies. It adds the damage League credits to each assister and the killer’s final hit. Other hits by the killer and fights where the target survives are outside that subtotal.</p>
-        <p>Healing &amp; shields counts every heal League reports for all ten champions and estimates damage absorbed by shields during combat. Each Healing row shows what that champion received, from itself and from teammates. Anti-heal triggers when an enemy is healed back at least a fifth of the damage they take in champion fights, or heals teammates heavily. Once your team owns a Wounds item, the card estimates how much of the enemy’s fight healing it covered. Serpent’s Fang advice uses mode-aware team and carry shield share thresholds.</p>
-        <p>Penetration shows how much damage penetration alone adds against enemies you’ve seen. The headline covers your total damage and each row covers the selected damage type. Once you own a finished item, the advice compares your next one using your stats, components and mix of attacks and spells. An item you have already half paid for comes first, and tanks get no item advice. Hover for remaining costs and the equivalent AD or AP. Spell scaling is approximate, so close calls are marked.</p>
+        <p>Full match compares everyone at the same spectator timestamp and uses Match History after the game. Takedowns updates from your own client when a champion dies. It counts the last 20 seconds before each kill: League’s own figure for every assister, and the hits your client saw for the killer. That part is exact for you and estimated for others. Fights where the target survives are left out.</p>
+        <p>Healing &amp; shields counts every heal League reports for all ten champions and estimates damage absorbed by shields during combat. Each Healing row shows what that champion received, from itself and from others. What healed you names the abilities, items and teammates behind your own healing. Anti-heal triggers when an enemy heals or regenerates at least a quarter of the damage they take in champion fights, or heals teammates heavily. Once your team owns a Wounds item, the card estimates how much of the enemy’s fight healing it covered. Serpent’s Fang advice uses mode-aware team and carry shield share thresholds.</p>
+        <p>Penetration shows how much damage penetration alone adds against enemies you’ve seen. The headline covers your total damage and each row covers the selected damage type. Once you own a finished item, the advice compares your next one by the damage it adds for the gold you still have to spend, using your stats, components and mix of attacks and spells. An item you have already half paid for comes first. Hover for remaining costs and the equivalent AD or AP. Spell scaling is approximate, so close calls are marked. Tanks and enchanters get no damage item advice.</p>
+        <p>Defense appears when your champion and items make you a tank or bruiser. It counts every hit enemy champions land on you, including the part that Armor, Magic Resist and shields blocked, and works out how much longer you would last with more of each stat or with a new item. Tested on 47 recorded tank games, a clear call named the best stat in 8 of 10 cases. Nearly all of those were ARAM games, so trust it a little less on Summoner’s Rift.</p>
+        <p>To kill is how much of your damage it takes to bring an enemy from full Health to zero, before their Armor and Magic Resist, with your mix of damage and your penetration.</p>
+        <p>Compact picks what to show by the size of the window. A small one shows what to do next, four numbers and the enemies. A tall or fullscreen window adds your team, the last fight, gold, your place on the team and more. Click an advice line to see the full card in Detailed.</p>
+        <p>The objectives line on Summoner’s Rift follows the kills everyone sees in game. It also shows inhibitors and nexus turrets that are on their way back, on the Rift and in ARAM Mayhem.</p>
         <p>Damage taken splits damage types for enemy champions only, and shows at the bottom how much of their damage came from basic attacks. Team ranking compares you with your teammates on stats built from the Team damage, Gold and Healing cards.</p>
-        <p>Gold tracks your own total directly from your live gold and items, estimates other players from passive income, CS, kills, assists, objectives and visible items, and updates retroactively from League’s spectator feed (then Match History after the match).</p>
+        <p>Your own gold is exact. Other players are estimated from passive income, CS, kills, assists, objectives and visible items, and corrected by League’s spectator feed as it catches up (then by Match History after the match). A difference that is smaller than the error of the estimate gets no color. Without lanes, both teams are sorted by gold, so a row compares places and not opponents.</p>
         <p id="damageRecordingDetails" class="damage-about-meta"></p>
       </details>
     </section>

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DamageTracker } from './damageTracker.js';
+import { DamageTracker, fightToShow } from './damageTracker.js';
 
 const hit = (id, time, amount, extra = {}) => ({ id, time, amount, sourceId: 'me',
   targetKind: 'champion', damageType: 'physical', ...extra });
@@ -112,7 +112,8 @@ test('incoming champion hits advance the live fight clock without adding outgoin
   assert.equal(live.last30.total, 80);
   const expired = t.snapshot({ ...state, now: 30 });
   assert.equal(expired.fights[0].active, false);
-  assert.equal(expired.fights[0].duration, 19);
+  // The pause that closed the fight is not part of it.
+  assert.equal(expired.fights[0].duration, 9);
 });
 
 test('other incoming damage can connect champion exchanges without starting fights on its own', () => {
@@ -288,4 +289,67 @@ test('the live estimate caps its damage window and switches out of recap on inco
   assert.equal(renewed.deathRecap, null);
   assert.equal(renewed.fights.at(-1).duration, 1);
   assert.equal(renewed.fights.at(-1).total, 0);
+});
+
+test('the fight on screen and a Death Recap say who hit the player', () => {
+  const tracker = new DamageTracker({ fightGap: 10 });
+  tracker.reset({ gameId: 'taken', startedAt: 0 });
+  const hit = (id, time, sourceId, amount) => tracker.add({ id, time, packetTime: time * 1000, incoming: true, sourceId, targetId: 1, amount,
+    schools: { physical: amount }, targetKind: 'unclassified', ability: null });
+  hit('early', 10, '9', 400);
+  hit('a', 100, '9', 300);
+  hit('minion', 102, '77', 50);
+  hit('b', 104, '8', 700);
+  const targetKinds = new Map([[9, 'champion'], [8, 'champion']]);
+  const options = { sourceId: '1', now: 105, target: 'champion', targetKinds, estimateRecap: true };
+  const live = tracker.snapshot(options);
+  // Only the latest fight carries it, and earlier fights stay out of it.
+  assert.equal(live.fights[0].taken, undefined);
+  assert.deepEqual(live.fights.at(-1).taken.attackers.map((row) => [row.id, row.kind, row.amount]),
+    [['8', 'champion', 700], ['9', 'champion', 300], ['77', 'unclassified', 50]]);
+  assert.equal(live.fights.at(-1).taken.total, 1050);
+  // The recap window ends with the killing blow and starts where League says.
+  const recap = tracker.snapshot({ ...options, deathRecap: { time: 104_000, duration: 3, schools: { physical: 0, magic: 0, true: 0 } } }).deathRecap;
+  assert.deepEqual(recap.taken.attackers.map((row) => [row.id, row.amount]), [['8', 700], ['77', 50]]);
+});
+
+test('a poke the player never answers keeps the last real fight or the Death Recap', () => {
+  const tracker = new DamageTracker({ fightGap: 10 });
+  tracker.reset({ gameId: 'poke', startedAt: 0 });
+  const add = (id, time, amount, incoming) => tracker.add({ id, time, packetTime: time * 1000, incoming, sourceId: incoming ? '9' : '1', targetId: incoming ? 1 : 9,
+    amount, schools: { physical: amount }, targetKind: 'champion', ability: null });
+  const options = { sourceId: '1', target: 'champion', targetKinds: new Map([[9, 'champion']]), estimateRecap: true };
+  add('mine', 20, 500, false);
+  add('theirs', 22, 300, true);
+  add('poke', 60, 80, true);
+  // While the poke is running, it is the current fight.
+  assert.equal(fightToShow(tracker.snapshot({ ...options, now: 62 }).fights).total, 0);
+  const after = fightToShow(tracker.snapshot({ ...options, now: 90 }).fights);
+  assert.deepEqual([after.total, after.duration, after.taken.total], [500, 2, 300]);
+  // The same after a death: the recap comes back once the poke is over.
+  const deathRecap = { time: 22_000, duration: 5, schools: { physical: 500, magic: 0, true: 0 } };
+  assert.equal(tracker.snapshot({ ...options, now: 62, deathRecap, nextFightAfter: 40_000 }).deathRecap, null);
+  assert.equal(tracker.snapshot({ ...options, now: 90, deathRecap, nextFightAfter: 40_000 }).deathRecap.total, 500);
+  add('back', 100, 50, false);
+  assert.equal(tracker.snapshot({ ...options, now: 130, deathRecap, nextFightAfter: 40_000 }).deathRecap, null);
+  assert.equal(fightToShow([]), null);
+});
+
+test('a Death Recap uses League’s attacker list and finds hits just outside its window', () => {
+  const tracker = new DamageTracker();
+  tracker.reset({ gameId: 'edges', startedAt: 0 });
+  const hit = (id, packetTime, amount) => tracker.add({ id, time: packetTime / 1000, packetTime, sourceId: '1', targetId: 9, amount,
+    schools: { magic: amount }, targetKind: 'champion', ability: id });
+  hit('early', 9_985, 100);
+  hit('inside', 12_000, 40);
+  const recap = (magic, attackers) => tracker.snapshot({ sourceId: '1', now: 16, target: 'champion', targetKinds: new Map([[9, 'champion'], [8, 'champion']]), estimateRecap: true,
+    nextFightAfter: Infinity, deathRecap: { time: 15_000, duration: 5, schools: { physical: 0, magic, true: 0 }, attackers } }).deathRecap;
+  // The first hit lies 15 ms before the window, and League counts it.
+  assert.deepEqual(recap(140).sources.map((source) => source.name), ['early', 'inside']);
+  // A list that does not add up to League's totals is still not shown.
+  assert.equal(recap(175).sourcesUnavailable, true);
+  const { taken } = recap(140, [{ id: 8, schools: { physical: 10, magic: 0, true: 0 } }, { id: 9, schools: { physical: 0, magic: 90, true: 5 } },
+    { id: 77, schools: { physical: 20, magic: 0, true: 0 } }, { id: 5, schools: { physical: 0, magic: 0, true: 0 } }]);
+  assert.deepEqual(taken.attackers.map((row) => [row.id, row.kind, row.amount]), [['9', 'champion', 95], ['77', 'unclassified', 20], ['8', 'champion', 10]]);
+  assert.deepEqual([taken.total, taken.types.magic], [125, 90]);
 });

@@ -369,11 +369,13 @@ test('decodes recorded combat markers and replication packets for both builds', 
 test('decodes recorded heals and assists without damage, and keeps them out of the hit stream', () => {
   const heal23 = Buffer.from('3c6db0a6767613a9767676039698c03b76767676767655769a09dafd496fb37649767612497676129698c076b31bb51d497676127676891bb60a2e02eb', 'hex');
   const assist23 = Buffer.from('3c4dadb94976764983d27676e422229776767676767676767676767683f33adc497676697676763a77161444eb', 'hex');
-  assert.deepEqual(fields16_23.decodeCombatEvent(heal23), { support: 'heal', sourceId: 0x4000003f, targetId: 0x4000003f, amount: 6.407958984375 });
+  assert.deepEqual(fields16_23.decodeCombatEvent(heal23), { support: 'heal', sourceId: 0x4000003f, targetId: 0x4000003f, amount: 6.407958984375,
+    cause: { root: 0x05bf74f4, script: 249380228, effect: 232205020, kind: 0x755 } });
   assert.deepEqual(fields16_23.decodeCombatEvent(assist23), { support: 'assist', sourceId: 0x4000003f, targetId: 0x40000044, amount: 0 });
   const heal22 = Buffer.from('a53a0e3d3d3d3d3d3d3d41259f431d3e3d3d12e2ee5e41259f431d461e3d3d3e3d3d123e3d3d12259f433d259f431d3e3d3dde3d3d4170f683d98fec3c', 'hex');
   const assist22 = Buffer.from('a56ece3e3d3d164a853a68f63f3d3d3d3d3d3d3d3d3d3d3d3d3d3d46d9ba8b3e3d3de23d3d3d9604c24436ec8f', 'hex');
-  assert.deepEqual(fields16_22.decodeCombatEvent(heal22), { support: 'heal', sourceId: 0x40000035, targetId: 0x40000038, amount: 50 });
+  assert.deepEqual(fields16_22.decodeCombatEvent(heal22), { support: 'heal', sourceId: 0x40000035, targetId: 0x40000038, amount: 50,
+    cause: { root: 174621175, script: 174621175, effect: 174621175, kind: 0 } });
   assert.deepEqual(fields16_22.decodeCombatEvent(assist22), { support: 'assist', sourceId: 0x40000035, targetId: 0x40000039, amount: 0 });
   assert.equal(fields16_22.decodeDamageStatEvent(heal22), null);
 
@@ -411,8 +413,9 @@ test('adds the live part to the spectator rows without touching the confirmed to
   assert.equal(view.liveSince, 240);
   const [allies, enemies] = view.teams;
   assert.deepEqual(allies.players.map((row) => [row.name, row.champion.total, row.live]), [
-    ['Ahri', 1000, { champion: 300, estimated: 0 }], ['Garen', 2000, { champion: 450, estimated: 450 }]]);
-  assert.equal(enemies.players[0].live, undefined);
+    ['Ahri', 1000, { champion: 300, estimated: 0, taken: 0 }], ['Garen', 2000, { champion: 450, estimated: 450, taken: 0 }]]);
+  // Damage taken counts at once, also for a champion who dealt none.
+  assert.deepEqual(enemies.players[0].live, { champion: 0, estimated: 0, taken: 750 });
   // Without an estimate the view is what it was before.
   const plain = teamFromKeyframe(frame, { roster, playerId: 'me#1', gameTime: 290 });
   assert.equal('liveSince' in plain, false);
@@ -429,7 +432,7 @@ test('shows the estimate alone before the first spectator totals', () => {
   assert.equal(view.liveSince, 12);
   assert.deepEqual(view.teams.map((group) => [group.side, group.players.map((row) => [row.name, row.you, row.champion.total, row.live?.champion ?? 0])]), [
     ['ally', [['Ahri', true, 0, 120], ['Garen', false, 0, 0]]], ['enemy', [['Zed', false, 0, 90]]]]);
-  assert.deepEqual(view.teams[1].players[0].live, { champion: 90, estimated: 50 });
+  assert.deepEqual(view.teams[1].players[0].live, { champion: 90, estimated: 50, taken: 120 });
   assert.equal(view.teams[0].players[0].kills, 1);
   // A champion on the wrong side of the roster means the IDs are not settled yet.
   assert.equal(teamFromLive(live, { roster, playerId: 'me#1', heroes, teams: new Map([...teams, [0x40000003, 100]]) }), null);

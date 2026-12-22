@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HealingTracker, antiHealAdvice, healedBack, healingReceived } from '../src/core/healingTracker.js';
+import { HealingTracker, antiHealAdvice, healedBack, healingReceived, judgeOwnWounds } from '../src/core/healingTracker.js';
 import { DamageLive } from '../src/core/damageLive.js';
 import { DamageTracker } from '../src/core/damageTracker.js';
-import { basicAttackHashes, elfHash } from '../src/core/damageSources.js';
-import { antiHealMessage, antiShieldMessage, penetrationMessage } from '../src/renderer/damagePanel.js';
+import { buildKind, woundsPick, itemTraits, DEFAULT_DAMAGE_ITEMS } from '../src/core/penetrationItems.js';
+import { basicAttackHashes, elfHash, fnvHash } from '../src/core/damageSources.js';
+import { antiHealMessage, antiShieldMessage, penetrationMessage } from '../src/renderer/adviceText.js';
 
 test('anti-heal looks at healing received, so the healed carry is flagged and the enchanter is a team healer', () => {
   const players = [
@@ -62,7 +63,10 @@ test('tracks how much enemy fight healing landed under Wounds once an ally owns 
   // A wounded heal of 240 would have been 400 without Wounds: 400 / (400 + 1,000).
   assert.ok(Math.abs(advice.wounds.coverage - 400 / 1400) < 1e-9);
   assert.equal(advice.wounds.unwounded, 1000);
-  assert.equal(advice.wounds.low, true);
+  // One owner usually covers about a quarter, so 29% is not called rare.
+  assert.equal(advice.wounds.low, false);
+  assert.ok(Math.abs(advice.wounds.stopped - 160) < 1e-9);
+  assert.equal(antiHealAdvice([{ ...enemy, woundEligible: 6000, woundApplied: 200 }], holders).wounds.low, true);
   assert.equal(advice.wounds.upperBound, false);
   assert.deepEqual(advice.wounds.top, [{ name: 'Aatrox', unwounded: 1000 }]);
   // Without a Wounds owner, or with too little fight healing, there is no coverage figure.
@@ -149,6 +153,13 @@ test('incoming hits are split into basic attacks and everything else', () => {
   assert.equal(live.isBasicAttack({ candidateSourceNetId: 9, candidateSlot: 63, candidateHash: elfHash('AatroxCritAttack') }), true);
   assert.equal(live.isBasicAttack({ candidateSourceNetId: 9, candidateSlot: 0, candidateHash: elfHash('AatroxQ') }), false);
   assert.equal(live.isBasicAttack({ candidateSourceNetId: 77, candidateSlot: 4294967295, candidateHash: elfHash('AatroxBasicAttack') }), false);
+  // League marks the attack itself, also when an ability replaces it. Heartsteel carries the mark too, but comes from an item.
+  assert.equal(live.isBasicAttack({ candidateSourceNetId: 9, candidateSlot: 1, candidateHash: elfHash('AatroxQ'), hitKind: 4 }), true);
+  assert.equal(live.isBasicAttack({ candidateSourceNetId: 9, candidateSlot: 1, candidateHash: fnvHash('SpellOriginItem'), hitKind: 4 }), false);
+  // Burns and on-hit items that ride on an attack are effects.
+  assert.equal(live.isBasicAttack({ candidateSourceNetId: 9, candidateSlot: 65, candidateHash: elfHash('AatroxBasicAttack'), hitKind: 1 }), false);
+  assert.equal(live.isBasicAttack({ candidateSourceNetId: 9, candidateSlot: 65, candidateHash: elfHash('AatroxBasicAttack'), hitKind: 0, candidateScriptHash: elfHash('6653Burn') }), false);
+  assert.ok(basicAttackHashes('Caitlyn').has(elfHash('CaitlynPassive')));
 
   const tracker = new DamageTracker();
   tracker.reset({ gameId: 'test', startedAt: 0 });
@@ -208,4 +219,128 @@ test('finished games word the advice as a look back', () => {
   assert.deepEqual(penetrationMessage(owned, false),
     { tone: 'ok', title: 'Your penetration', text: 'Void Staff added +20% magic dmg at the end · +155 bonus dmg.' });
   assert.equal(penetrationMessage(null, false), null);
+});
+
+test('a shield that runs out in a fight is not absorbed damage', () => {
+  const tracker = new HealingTracker();
+  const tick = (time, record, { hit = false } = {}) => {
+    if (hit) tracker.marker(1, { champion: true, time });
+    tracker.replication(time, time);
+    tracker.vital({ id: 1, ...record });
+    tracker.flushTick();
+  };
+  const absorbed = () => tracker.shieldTotals(1).absorbed;
+  tick(1000, { health: 1000, shield: 300 });
+  // Gone in a tick with a hit marker but no health lost: it ran out.
+  tick(3000, { health: 1000, shield: 0 }, { hit: true });
+  assert.equal(absorbed(), 0);
+  // Partly used up by a hit.
+  tick(4000, { health: 1000, shield: 300 });
+  tick(4500, { health: 1000, shield: 180 }, { hit: true });
+  assert.equal(absorbed(), 120);
+  // A hit that breaks a shield also costs health.
+  tick(5000, { health: 950, shield: 0 }, { hit: true });
+  assert.equal(absorbed(), 300);
+});
+
+test('a flagged healer stays flagged until it clearly drops below the line', () => {
+  const at = (share) => [{ name: 'Swain', side: 'enemy', combatReceived: share * 20_000, combatTaken: 20_000 }];
+  assert.equal(antiHealAdvice(at(0.24)).healers.length, 0);
+  const flagged = new Set(antiHealAdvice(at(0.26)).healers.map((healer) => healer.name));
+  assert.equal(antiHealAdvice(at(0.21), [], { flagged }).healers.length, 1);
+  assert.equal(antiHealAdvice(at(0.19), [], { flagged }).healers.length, 0);
+});
+
+test('measures what Wounds on your own hits would have stopped', () => {
+  const tracker = new HealingTracker();
+  tracker.marker(7, { champion: true, time: 1000 });
+  tracker.touch(7, 1000, 'physical');
+  tracker.heal({ sourceId: 7, targetId: 7, amount: 1000, time: 3000 });
+  tracker.marker(7, { champion: true, time: 5000 });
+  tracker.heal({ sourceId: 7, targetId: 7, amount: 1000, time: 5500 });
+  assert.deepEqual(tracker.totals(7).could, { physical: 1000, magic: 0, thorns: 0 });
+  const enemy = { name: 'Swain', side: 'enemy', combatReceived: 4000, combatTaken: 10_000, could: { physical: 2500, magic: 0, thorns: 0 } };
+  const { own } = antiHealAdvice([enemy], [], { ownDamage: 10_000 });
+  assert.equal(own.stop.physical, 1000);
+  assert.deepEqual(judgeOwnWounds(own, 'physical'), { line: 'physical', stopped: 1000, share: 0.1, worthIt: true, rare: false });
+  // Bramble Vest would have stopped nothing: they never attacked you.
+  assert.equal(judgeOwnWounds(own, 'thorns').rare, true);
+});
+
+test('a teammate’s Thornmail does not settle the advice against ability healers', () => {
+  const healer = (attackShare) => [{ name: 'Swain', side: 'enemy', combatReceived: 5000, combatTaken: 10_000, attackShare }];
+  const holders = [{ name: 'Malphite', item: 'Thornmail', side: 'ally', you: false, reflect: true }];
+  assert.equal(antiHealAdvice(healer(0.05), holders).recommended, true);
+  assert.equal(antiHealAdvice(healer(0.05), holders).thornsOnly, true);
+  assert.equal(antiHealAdvice(healer(0.8), holders).recommended, false);
+  const both = [...holders, { name: 'Jinx', item: 'Mortal Reminder', side: 'ally', you: true, reflect: false }];
+  assert.equal(antiHealAdvice(healer(0.05), both).recommended, false);
+});
+
+test('picks the Wounds item for the build', () => {
+  const traits = itemTraits([
+    { id: 3031, categories: ['Damage', 'CriticalStrike'], priceTotal: 3500 }, { id: 3124, categories: ['Damage', 'AttackSpeed', 'OnHit'], priceTotal: 3000 },
+    { id: 6699, categories: ['Damage', 'ArmorPenetration'], priceTotal: 2900 }, { id: 6653, categories: ['Health', 'SpellDamage'], priceTotal: 3000 },
+    { id: 3084, categories: ['Health'], priceTotal: 3000 }, { id: 3065, categories: ['Health', 'SpellBlock'], priceTotal: 2700 },
+    { id: 6617, categories: ['SpellDamage', 'Health'], priceTotal: 2200, description: '10% <attention>Heal and Shield Power</attention>' }
+  ]);
+  const kind = (inventory, build = {}) => buildKind({ build, inventory, traits });
+  const part = (...args) => { const pick = woundsPick({ kind: kind(...args), inventory: args[0], items: DEFAULT_DAMAGE_ITEMS }); return [pick.part, pick.finish, pick.fit]; };
+  assert.deepEqual(part([3031], { attackRange: 550 }), [3123, 3033, 'good']);
+  assert.deepEqual(part([3031, 3036], { attackRange: 550 }), [3123, null, 'part']);
+  assert.deepEqual(part([3124], { attackRange: 550 }), [3123, null, 'part']);
+  assert.deepEqual(part([6699], { attackRange: 125 }), [3123, 6609, 'good']);
+  assert.deepEqual(part([6653], { attackRange: 550 }), [3916, 3165, 'good']);
+  assert.deepEqual(part([6617], { attackRange: 550 }), [3916, null, 'poor']);
+  assert.deepEqual(part([3084, 3065], { attackRange: 125 }), [3076, 3075, 'good']);
+  // Tanks buy Bramble Vest. When the healers rarely attack them, a damage
+  // dealer should buy instead, unless the tank already owns AP.
+  const tank = (stop, last, inventory = [3084]) => { const pick = woundsPick({ kind: 'tank', stop, last, inventory, traits }); return [pick.part, pick.fit]; };
+  assert.deepEqual(tank({ physical: 0, magic: 400, thorns: 300 }), [3076, 'good']);
+  assert.deepEqual(tank({ physical: 0, magic: 900, thorns: 300 }), [3076, 'poor']);
+  assert.deepEqual(tank({ physical: 0, magic: 900, thorns: 300 }, null, [3084, 6653]), [3916, 'part']);
+  // Once given, an answer keeps its place until the other clearly beats it.
+  assert.deepEqual(tank({ physical: 0, magic: 500, thorns: 300 }, 'vest'), [3076, 'good']);
+  assert.deepEqual(tank({ physical: 0, magic: 400, thorns: 300 }, 'orb'), [3076, 'poor']);
+});
+
+test('regeneration counts toward anti-heal, but growth, respawns and gaps do not', () => {
+  const tracker = new HealingTracker();
+  const vital = (time, record) => { tracker.replication(time, time); tracker.vital({ id: 7, ...record }); tracker.flushTick(); };
+  tracker.marker(7, { champion: true, time: 1000 });
+  vital(1000, { health: 2000, maxHealth: 5000 });
+  vital(1500, { health: 2040 });
+  assert.equal(tracker.totals(7).regen, 40);
+  assert.equal(tracker.totals(7).combatRegen, 40);
+  // A heal explains part of the gain, a bigger health bar the rest.
+  tracker.heal({ sourceId: 7, targetId: 7, amount: 100, time: 1800 });
+  vital(2000, { health: 2200, maxHealth: 5060 });
+  assert.equal(tracker.totals(7).regen, 40);
+  // Out of sight for a while, and back from the dead.
+  vital(9000, { health: 2300 });
+  vital(9100, { health: 0 });
+  vital(9300, { health: 5060 });
+  assert.equal(tracker.totals(7).regen, 40);
+  const mundo = { name: 'Dr. Mundo', side: 'enemy', combatReceived: 4200, combatRegen: 3200, combatTaken: 20_000 };
+  assert.equal(antiHealAdvice([mundo]).healers.length, 1);
+  assert.equal(antiHealAdvice([{ ...mundo, combatRegen: 0 }]).healers.length, 0);
+});
+
+test('the anti-heal banner names the item, its price and what it would have done', () => {
+  const advice = { healers: [{ name: 'Vladimir', total: 9000, share: 0.57 }, { name: 'Swain', total: 6000, share: 0.47 }], owners: [], recommended: true, combat: true,
+    pick: { part: 3123, line: 'physical', finish: 3033, fit: 'good', gold: 800, name: 'Executioner’s Calling', finishName: 'Mortal Reminder' },
+    own: { stop: { physical: 2400, magic: 0, thorns: 0 }, damage: 40_000, line: 'physical', stopped: 2400, share: 0.06, worthIt: true, rare: false } };
+  const message = plain(antiHealMessage(advice, true));
+  assert.equal(message.title, 'Buy Executioner’s Calling (800g) · anti-heal');
+  assert.match(message.text, /Yours would have stopped ≈2.400 healing so far \(6% of your damage\)\. The part is enough for now\. Mortal Reminder can wait\.$/);
+  // From about 8% of the player's damage the finished item is worth it.
+  assert.match(antiHealMessage({ ...advice, own: { ...advice.own, share: 0.09 } }, true).text, /Worth finishing into Mortal Reminder later\.$/);
+  const rare = antiHealMessage({ ...advice, own: { ...advice.own, stopped: 200, share: 0.005, worthIt: false, rare: true } }, true);
+  assert.equal(rare.teammate, true);
+  assert.match(rare.text, /You rarely hit them/);
+  const thorns = antiHealMessage({ ...advice, thornsOnly: true, owners: [{ name: 'Malphite', item: 'Thornmail', you: false, reflect: true }] }, true);
+  assert.match(thorns.text, /Malphite’s Thornmail only wounds enemies who basic-attack them\.$/);
+  // Without build data, the general advice stays.
+  assert.equal(antiHealMessage({ ...advice, pick: undefined }, true).title, 'Anti-heal recommended');
+  assert.match(antiHealMessage(advice, false).text, /Your Executioner’s Calling would have stopped/);
 });

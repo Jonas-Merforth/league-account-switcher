@@ -99,31 +99,31 @@ test('estimates passive, CS, kills, assists, bounties, objectives, support items
   ];
   const byName = (name) => tracker.snapshot().teams.flatMap((t) => t.players).find((p) => p.name === name);
 
-  tracker.sample({ gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 110 },
+  tracker.sample({ gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 65 },
     activePlayer: { riotId: 'Ahri#EUW', currentGold: 500 }, allPlayers: players, events: { Events: [] } });
   assert.equal(byName('Garen').gold, 500);
   assert.equal(byName('LeeSin').gold, 500);
 
-  // Advance 100s (110 -> 210): passive 204g; Garen +10 lane CS (+210g); LeeSin +8 jungle CS (+192g);
-  // Thresh holds World Atlas (+30g passive + 115g quest); Garen gets First Blood on Darius with LeeSin assist;
-  // LeeSin kills Elemental Dragon (+75g) and Rift Herald (+200g solo).
+  // Advance 100s (65 -> 165): passive 204g; Garen +10 lane CS (+210g); LeeSin +8 jungle CS (+192g);
+  // Thresh holds World Atlas (+30g passive + 60g quest); Garen gets First Blood on Darius with LeeSin assist
+  // (a level 6 champion who has not died is worth 288g on average); LeeSin kills a Dragon (+75g) and the Herald (+100g).
   players[0].scores.creepScore = 10;
   players[1].scores.creepScore = 8;
   tracker.sample({
-    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 210 },
+    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 165 },
     activePlayer: { riotId: 'Ahri#EUW', currentGold: 704 },
     allPlayers: players,
     events: { Events: [
-      { EventID: 1, EventName: 'ChampionKill', EventTime: 180, KillerName: 'Garen', VictimName: 'Darius', Assisters: ['LeeSin'] },
-      { EventID: 2, EventName: 'FirstBlood', EventTime: 180, Recipient: 'Garen' },
-      { EventID: 3, EventName: 'DragonKill', EventTime: 200, DragonType: 'Fire', KillerName: 'LeeSin', Assisters: [] },
-      { EventID: 4, EventName: 'HeraldKill', EventTime: 205, KillerName: 'LeeSin', Assisters: [] }
+      { EventID: 1, EventName: 'ChampionKill', EventTime: 140, KillerName: 'Garen', VictimName: 'Darius', Assisters: ['LeeSin'] },
+      { EventID: 2, EventName: 'FirstBlood', EventTime: 140, Recipient: 'Garen' },
+      { EventID: 3, EventName: 'DragonKill', EventTime: 150, DragonType: 'Fire', KillerName: 'LeeSin', Assisters: [] },
+      { EventID: 4, EventName: 'HeraldKill', EventTime: 160, KillerName: 'LeeSin', Assisters: [] }
     ] }
   });
 
-  assert.equal(byName('Garen').gold, Math.round(500 + 204 + 210 + 300 + 100));
-  assert.equal(byName('LeeSin').gold, Math.round(500 + 204 + 192 + 150 + 75 + 200));
-  assert.equal(byName('Thresh').gold, Math.round(500 + 204 + 30 + 115));
+  assert.equal(byName('Garen').gold, Math.round(500 + 204 + 210 + 288 + 100));
+  assert.equal(byName('LeeSin').gold, Math.round(500 + 204 + 192 + 144 + 75 + 100));
+  assert.equal(byName('Thresh').gold, Math.round(500 + 204 + 30 + 60));
   assert.equal(byName('Darius').gold, Math.round(500 + 204));
   // Enemy jungler (Viego) also receives fog-of-war camp compensation (+1.4 g/s while alive).
   assert.equal(byName('Viego').gold, Math.round(500 + 204 + 140));
@@ -131,7 +131,7 @@ test('estimates passive, CS, kills, assists, bounties, objectives, support items
   // Hidden plate income spent on an Infinity Edge (3400g) lifts Darius's floor immediately.
   players[5].items = [{ itemID: 3031, count: 1 }];
   tracker.sample({
-    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 220 },
+    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 175 },
     activePlayer: { riotId: 'Ahri#EUW', currentGold: 724 },
     allPlayers: players,
     events: { Events: [] }
@@ -153,7 +153,7 @@ test('retroactively anchors gold to spectator keyframes and keeps only post-keyf
   roster[1].scores.creepScore = 10;
   tracker.sample({ gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 120 },
     activePlayer: { riotId: 'Ahri#EUW', currentGold: 520 }, allPlayers: roster });
-  // At 150s (after keyframe), Zed gets 10 more CS (+205g), 30s passive (+61.2g), and kills Ahri (+300g).
+  // At 150s (after keyframe), Zed gets 10 more CS (+205g), 30s passive (+61.2g), and kills Ahri (+288g).
   roster[1].scores.creepScore = 20;
   tracker.sample({
     gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 150 },
@@ -181,7 +181,7 @@ test('retroactively anchors gold to spectator keyframes and keeps only post-keyf
   assert.equal(ahri.gold, 1561); // 1500 confirmed + exact 61g earned after 120s
   assert.equal(ahri.estimated, false);
   assert.equal(zed.confirmedGold, 2000);
-  assert.equal(zed.gold, Math.round(2000 + 61.2 + 210 + 300));
+  assert.equal(zed.gold, Math.round(2000 + 61.2 + 210 + 288));
   assert.equal(zed.estimated, true);
 });
 
@@ -288,9 +288,9 @@ test('uses ARAM rules for ARAM / ARAM Mayhem and finalizes gold from Match Histo
     activePlayer: { riotId: 'Lux#EUW', currentGold: 1455 },
     allPlayers: [makePlayer('Lux', 'ORDER', 'NONE'), makePlayer('Zyra', 'CHAOS', 'NONE')]
   });
-  // 1400 start + 10s * (8.5 Mayhem passive + 1.5 ambient minion) = 1500g for alive non-local player.
-  assert.equal(aramTracker.snapshot().teams[1].players[0].gold, 1500);
-  // After 13:00 (780s), ARAM Mayhem passive accelerates to 13.0 g/s + 2.0 g/s ambient.
+  // 1400 start + 10s * (8.5 Mayhem passive + 1.4 ambient minion) = 1499g for alive non-local player.
+  assert.equal(aramTracker.snapshot().teams[1].players[0].gold, 1499);
+  // After 13:00 (780s), ARAM Mayhem passive accelerates to 13.5 g/s + 1.4 g/s ambient.
   aramTracker.sample({
     gameData: { gameMode: 'KIWI', mapNumber: 12, gameTime: 780 },
     activePlayer: { riotId: 'Lux#EUW', currentGold: 7400 },
@@ -302,7 +302,7 @@ test('uses ARAM rules for ARAM / ARAM Mayhem and finalizes gold from Match Histo
     activePlayer: { riotId: 'Lux#EUW', currentGold: 7530 },
     allPlayers: [makePlayer('Lux', 'ORDER', 'NONE'), makePlayer('Zyra', 'CHAOS', 'NONE')]
   });
-  assert.equal(aramTracker.snapshot().teams[1].players[0].gold - at780, 150);
+  assert.equal(aramTracker.snapshot().teams[1].players[0].gold - at780, 149);
 
   assert.equal(normalizePosition('', { lane: 'BOTTOM', role: 'DUO_SUPPORT' }), 'UTILITY');
   assert.equal(normalizePosition('MID'), 'MIDDLE');
@@ -368,7 +368,7 @@ test('uses ARAM rules for ARAM / ARAM Mayhem and finalizes gold from Match Histo
   }
 });
 
-test('keeps SR kill gold flat by level, recovers death streak on assists, counts TF passive and tracks sunk gold', () => {
+test('scales SR kill gold by level, recovers death streak on assists, counts TF passive and tracks sunk gold', () => {
   const tracker = new GoldTracker();
   tracker.setItemPrices(PRICES);
   const players = [
@@ -379,51 +379,160 @@ test('keeps SR kill gold flat by level, recovers death streak on assists, counts
   const byName = (name) => tracker.snapshot().teams.flatMap((t) => t.players).find((p) => p.name === name);
 
   tracker.sample({
-    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 110 },
+    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 65 },
     activePlayer: { riotId: 'Ahri#EUW', currentGold: 500 },
     allPlayers: players,
     events: { Events: [] }
   });
 
-  // Level-18 kill on SR pays flat 300g base, not level-scaled 420g.
+  // A level 18 champion is worth 420g, 403g on average before its first death.
   // Twisted Fate gets 10 CS (+210g base + 40g Loaded Dice passive = +250g).
   // Twisted Fate drinks Health Potion (50g) and sells Doran's Blade (270g sell loss -> 320g sunkGold).
   players[2].scores.creepScore = 10;
   players[2].items = [];
   tracker.sample({
-    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 110 },
+    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 65 },
     activePlayer: { riotId: 'Ahri#EUW', currentGold: 550 },
     allPlayers: players,
     events: { Events: [
-      { EventID: 1, EventName: 'ChampionKill', EventTime: 110, KillerName: 'Lux', VictimName: 'TwistedFate', Assisters: [] }
+      { EventID: 1, EventName: 'ChampionKill', EventTime: 65, KillerName: 'Lux', VictimName: 'TwistedFate', Assisters: [] }
     ] }
   });
-  assert.equal(byName('Lux').gold, 500 + 300);
+  assert.equal(byName('Lux').gold, Math.round(500 + 420 * 0.96));
   assert.equal(byName('TwistedFate').gold, 500 + 250);
   // Sunk gold (50g potion + 270g starter sell loss) reduces estimated unspent gold and preserves the floor.
   assert.equal(byName('TwistedFate').unspent, 750 - 320);
 
-  // Two deaths push TF to deathStreak 2; an assist recovers it back to 1 (worth 274g instead of 220g).
+  // Two deaths push TF to deathStreak 2; an assist recovers it back to 1 (worth 340g instead of 269g).
   tracker.sample({
-    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 110 },
+    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 65 },
     activePlayer: { riotId: 'Ahri#EUW', currentGold: 550 },
     allPlayers: players,
     events: { Events: [
-      { EventID: 2, EventName: 'ChampionKill', EventTime: 110, KillerName: 'Lux', VictimName: 'TwistedFate', Assisters: [] },
-      { EventID: 3, EventName: 'ChampionKill', EventTime: 110, KillerName: 'Ahri', VictimName: 'Lux', Assisters: ['TwistedFate'] },
-      { EventID: 4, EventName: 'ChampionKill', EventTime: 110, KillerName: 'Lux', VictimName: 'TwistedFate', Assisters: [] }
+      { EventID: 2, EventName: 'ChampionKill', EventTime: 65, KillerName: 'Lux', VictimName: 'TwistedFate', Assisters: [] },
+      { EventID: 3, EventName: 'ChampionKill', EventTime: 65, KillerName: 'Ahri', VictimName: 'Lux', Assisters: ['TwistedFate'] },
+      { EventID: 4, EventName: 'ChampionKill', EventTime: 65, KillerName: 'Lux', VictimName: 'TwistedFate', Assisters: [] }
     ] }
   });
-  // Lux got 300 (kill 1) + 274 (kill 2 at deathStreak 1) + 274 (kill 4 after assist dropped deathStreak 2 -> 1).
-  assert.equal(byName('Lux').gold, 500 + 300 + 274 + 274);
+  // Kill 1 pays 0.96 of 420g. Kill 2 (deathStreak 1) and kill 4 (an assist brought 2 back to 1) pay 0.81.
+  assert.equal(byName('Lux').gold, Math.round(500 + 420 * (0.96 + 0.81 + 0.81)));
 
   // Local player buying a 50g Health Potion while earning 100g in the same 1s sample (dGold = +50) keeps full +100g earned.
   players[0].items = [{ itemID: 2003, count: 1 }];
   tracker.sample({
-    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 111 },
+    gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 66 },
     activePlayer: { riotId: 'Ahri#EUW', currentGold: 600 },
     allPlayers: players,
     events: { Events: [] }
   });
   assert.equal(byName('Ahri').gold, 650);
+});
+
+test('takes the local total from game traffic over the item estimate, also after a late start', () => {
+  const tracker = new GoldTracker();
+  tracker.setItemPrices(PRICES);
+  const sample = (gameTime, currentGold, items) => tracker.sample({ gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime },
+    activePlayer: { riotId: 'Ahri#EUW', currentGold }, allPlayers: [makePlayer('Ahri', 'ORDER', 'MIDDLE', { items }), makePlayer('Zed', 'CHAOS', 'MIDDLE')] });
+  const me = () => tracker.snapshot().teams[0].players.find((player) => player.you);
+  sample(900, 100, [{ itemID: 3031, count: 1 }]);
+  assert.equal(me().estimated, true);
+  tracker.setLocalTotal(7000);
+  assert.equal(me().gold, 7000);
+  assert.equal(me().estimated, false);
+  // Selling and undoing the sale used to count the 30% loss as income.
+  sample(901, 2480, []);
+  sample(902, 100, [{ itemID: 3031, count: 1 }]);
+  assert.equal(me().gold, 7000);
+  tracker.setLocalTotal(Number.NaN);
+  assert.equal(me().gold, 7000);
+});
+
+test('keeps players with hidden names apart', () => {
+  const tracker = new GoldTracker();
+  const hidden = (name, team, cs) => ({ ...makePlayer(name, team, ''), riotId: '#', riotIdGameName: '', summonerName: name, scores: { kills: 0, deaths: 0, assists: 0, creepScore: cs } });
+  for (let time = 100; time < 160; time++) tracker.sample({ gameData: { gameMode: 'KIWI', mapNumber: 12, gameTime: time }, activePlayer: { riotId: 'Lux#EUW', currentGold: 100 },
+    allPlayers: [makePlayer('Lux', 'ORDER', ''), hidden('Jhin', 'ORDER', 10), hidden('Ahri', 'CHAOS', 30)] });
+  const rows = tracker.snapshot().teams.flatMap((team) => team.players);
+  assert.deepEqual(rows.map((row) => row.name).sort(), ['Ahri', 'Jhin', 'Lux']);
+  assert.ok(rows.every((row) => row.gold < 4000));
+});
+
+test('pays turrets by place and shares the first turret bonus', () => {
+  const gain = (mode, map, turret, extra = []) => {
+    const tracker = new GoldTracker();
+    const roster = [makePlayer('Ahri', 'ORDER', ''), makePlayer('Garen', 'ORDER', ''), makePlayer('Jinx', 'ORDER', ''), makePlayer('Zed', 'CHAOS', '')];
+    const sample = (events) => tracker.sample({ gameData: { gameMode: mode, mapNumber: map, gameTime: 900 }, activePlayer: { riotId: 'Ahri#EUW' }, allPlayers: roster, events: { Events: events } });
+    sample([]);
+    const before = tracker.snapshot().teams[0].players.map((player) => player.gold);
+    sample([{ EventID: 1, EventName: 'TurretKilled', EventTime: 900, KillerName: 'Garen', Assisters: ['Jinx'], TurretKilled: turret }, ...extra]);
+    return tracker.snapshot().teams[0].players.map((player, i) => player.gold - before[i]);
+  };
+  assert.deepEqual(gain('CLASSIC', 11, 'Turret_TChaos_L1_P3_2254202041_0'), [50, 210, 210]);
+  assert.deepEqual(gain('CLASSIC', 11, 'Turret_TChaos_L1_P3_2254202041_0', [{ EventID: 2, EventName: 'FirstBrick', EventTime: 900, KillerName: 'Garen' }]), [50, 360, 360]);
+  assert.deepEqual(gain('CLASSIC', 11, 'Turret_TChaos_L1_P2_2237424422_0'), [25, 205, 205]);
+  assert.deepEqual(gain('CLASSIC', 11, 'Turret_TChaos_L1_P5_342097928_0'), [50, 50, 50]);
+  assert.deepEqual(gain('KIWI', 12, 'Turret_TChaos_L1_P3_671196429_0'), [150, 200, 200]);
+  assert.deepEqual(gain('KIWI', 12, 'Obelisk'), [0, 0, 0]);
+});
+
+test('works out unspent gold from the keyframe and later purchases', () => {
+  const tracker = new GoldTracker();
+  tracker.setItemPrices(PRICES);
+  const roster = (items) => [makePlayer('Ahri', 'ORDER', 'MIDDLE'), makePlayer('Zed', 'CHAOS', 'MIDDLE', { items })];
+  const sample = (gameTime, items) => tracker.sample({ gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime }, activePlayer: { riotId: 'Ahri#EUW', currentGold: 0 }, allPlayers: roster(items) });
+  sample(600, [{ itemID: 1036, count: 1 }]);
+  sample(700, [{ itemID: 1036, count: 1 }, { itemID: 1038, count: 1 }]);
+  const hero = (team, goldEarned, goldSpent) => ({ team, kills: 0, deaths: 0, assists: 0, goldEarned, goldSpent });
+  // Zed had 1,500 left at 11:00 after spending on things his inventory no longer shows.
+  const anchor = { keyFrameId: 11, gameTime: 660, heroes: new Map([[0x40000001, hero(100, 5000, 5000)], [0x40000002, hero(200, 6000, 4500)]]) };
+  const zed = () => tracker.snapshot({ anchor, roster: roster([]), playerId: 'Ahri#EUW', gameTime: 700 }).teams[1].players[0];
+  assert.equal(zed().unspent, zed().gold - 4500 - 1300);
+  // Slightly Magical Footwear is a gift, not a purchase.
+  sample(701, [{ itemID: 1036, count: 1 }, { itemID: 1038, count: 1 }, { itemID: 2422, count: 1 }]);
+  assert.equal(zed().unspent, zed().gold - 4500 - 1300);
+});
+
+test('shows an enemy jungler’s visible CS as a minimum, live and next to a keyframe', () => {
+  const tracker = new GoldTracker();
+  tracker.setItemPrices(PRICES);
+  const cs = (value) => ({ scores: { kills: 0, deaths: 0, assists: 0, creepScore: value } });
+  const roster = [makePlayer('Ahri', 'ORDER', 'MIDDLE', cs(100)), makePlayer('LeeSin', 'ORDER', 'JUNGLE', cs(90)), makePlayer('Viego', 'CHAOS', 'JUNGLE', cs(40))];
+  tracker.sample({ gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime: 900 }, activePlayer: { riotId: 'Ahri#EUW', currentGold: 0 }, allPlayers: roster });
+  const cells = (view) => Object.fromEntries(view.teams.flatMap((team) => team.players).map((player) => [player.name, [player.cs, player.csPartial]]));
+  const expected = { Ahri: [100, undefined], LeeSin: [90, undefined], Viego: [40, true] };
+  assert.deepEqual(cells(tracker.snapshot({ playerId: 'Ahri#EUW' })), expected);
+  const hero = (team) => ({ team, kills: 0, deaths: 0, assists: 0, goldEarned: 5000, goldSpent: 4000, cs: 120 });
+  const anchor = { keyFrameId: 1, gameTime: 780, heroes: new Map([[0x40000001, hero(100)], [0x40000002, hero(100)], [0x40000003, hero(200)]]) };
+  assert.deepEqual(cells(tracker.snapshot({ anchor, roster, playerId: 'Ahri#EUW', gameTime: 900 })), expected);
+});
+
+test('keeps the unspent gold of a full ARAM build and marks it as rough', () => {
+  const tracker = new GoldTracker();
+  tracker.setItemPrices(itemPriceMap([...ITEMS_CATALOG, { id: 3006, name: 'Berserker’s Greaves', priceTotal: 1100, categories: ['Boots'] }, { id: 1001, name: 'Boots', priceTotal: 300, categories: ['Boots'] }]));
+  const items = (...ids) => ids.map((itemID) => ({ itemID, count: 1 }));
+  const full = [3031, 3031, 3031, 3031, 3031, 3006];
+  const roster = (gameMode) => [makePlayer('Ahri', 'ORDER', '', { items: items(...full) }), makePlayer('Jinx', 'ORDER', '', { items: items(...full) }),
+    makePlayer('Zed', 'CHAOS', '', { items: items(3031, 3031, 3031, 3031, 3031, 1001) }), makePlayer('Lux', 'CHAOS', '', { items: items(3031) })].map((player) => ({ ...player, position: gameMode === 'CLASSIC' ? 'MIDDLE' : '' }));
+  const rows = (gameMode, mapNumber) => {
+    const fresh = new GoldTracker();
+    fresh.setItemPrices(tracker.itemPrices);
+    fresh.sample({ gameData: { gameMode, mapNumber, gameTime: 1200 }, activePlayer: { riotId: 'Ahri#EUW', currentGold: 500 }, allPlayers: roster(gameMode) });
+    return Object.fromEntries(fresh.snapshot({ playerId: 'Ahri#EUW' }).teams.flatMap((team) => team.players).map((player) => [player.name, [Number.isFinite(player.unspent), player.unspentRough]]));
+  };
+  // Your own gold is exact, and boots that can still be upgraded leave a slot open.
+  assert.deepEqual(rows('KIWI', 12), { Ahri: [true, undefined], Jinx: [true, true], Zed: [true, undefined], Lux: [true, undefined] });
+  assert.deepEqual(rows('CLASSIC', 11).Jinx, [true, undefined]);
+});
+
+test('item prices that load after the first sample do not turn owned items into purchases', () => {
+  const tracker = new GoldTracker();
+  const sample = (gameTime, items) => tracker.sample({ gameData: { gameMode: 'CLASSIC', mapNumber: 11, gameTime }, activePlayer: { riotId: 'Ahri#EUW', currentGold: 500 },
+    allPlayers: [makePlayer('Ahri', 'ORDER', 'MIDDLE'), { ...makePlayer('Zed', 'CHAOS', 'MIDDLE'), items: items.map((itemID) => ({ itemID, count: 1 })) }] });
+  const zed = () => [...tracker.players.values()].find((player) => player.name === 'Zed');
+  sample(900, [3031]);
+  tracker.setItemPrices(itemPriceMap([{ id: 3031, priceTotal: 3500, categories: [] }, { id: 1036, priceTotal: 350, categories: [] }]));
+  sample(901, [3031]);
+  assert.equal(zed().purchases.length, 0);
+  sample(902, [3031, 1036]);
+  assert.deepEqual(zed().purchases, [{ time: 902, amount: 350 }]);
 });

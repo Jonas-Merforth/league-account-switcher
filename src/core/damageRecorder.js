@@ -13,6 +13,8 @@ import { readChampionScriptNames } from './damageSources.js';
 import { antiHealItemIds, antiShieldItemIds } from './healingTracker.js';
 import { goldFromMatch, itemPriceMap } from './goldTracker.js';
 import { penItemCatalog } from './penetrationTracker.js';
+import { defenseCatalog } from './defenseTracker.js';
+import { readObjectives } from './objectives.js';
 import { TeamDamageFeed, damageBeforeRecording, fillFinalChampionNames, matchPlayerIds, readTeamSession, teamFromKeyframe, teamFromLive, teamFromMatch, teamFromTakedowns } from './damageTeam.js';
 
 function readGameLogHeader(file) {
@@ -73,15 +75,20 @@ function damageView(recording, target, { gap, finalized } = {}) {
   if (meter) {
     if (gap) meter.gaps = true;
     const latestFight = meter.fights.at(-1);
-    if (latestFight && finalized) latestFight.active = false;
+    if (latestFight?.active && finalized) {
+      // The game ended before the pause that closes a fight.
+      const { start, lastHit: end = latestFight.end, total } = latestFight;
+      Object.assign(latestFight, { active: false, end, duration: end - start, dps: end > start ? total / (end - start) : null });
+    }
   }
   return { meter: meter || null, incoming: live?.incoming || null, dealt: live?.dealt || null, meterStatus: live?.detail || null,
-    healing: live?.healing || null, penetration: live?.penetration || null };
+    healing: live?.healing || null, penetration: live?.penetration || null,
+    build: live?.build || null, defense: live?.defense || null };
 }
 
-// Healing and penetration do not depend on the target filter, so saved games keep one copy.
+// Healing, penetration and defense do not depend on the target filter, so saved games keep one copy.
 function championScope(recording, options) {
-  const { healing, penetration, ...view } = damageView(recording, 'champion', options);
+  const { healing, penetration, build, defense, ...view } = damageView(recording, 'champion', options);
   return view;
 }
 
@@ -102,6 +109,12 @@ export function sourceNameData(data) {
     runes: [runes?.keystone, ...(runes?.generalRunes || [])].filter(Boolean)
       .map((rune) => pick(rune, ['id', 'displayName', 'rawDisplayName']))
   };
+}
+
+// League's champion list as model name to classes, main one first.
+export function championRoles(champions) {
+  return new Map((Array.isArray(champions) ? champions : []).filter((champion) => typeof champion?.alias === 'string' && Array.isArray(champion.roles) && champion.roles.length)
+    .map((champion) => [champion.alias.toLowerCase(), champion.roles.filter((role) => typeof role === 'string')]));
 }
 
 export function readLiveGame() {
@@ -129,7 +142,7 @@ export function readLiveGame() {
 
 // Live Client snapshots supply timing and roster. The IP observer supplies damage.
 export class DamageRecorder {
-  constructor({ directory, temporaryDirectory, leaguePath, readGame = readLiveGame, readMatch, readItems,
+  constructor({ directory, temporaryDirectory, leaguePath, readGame = readLiveGame, readMatch, readItems, readAugments,
     captureFactory = (options) => new DamageIpCapture(options),
     readChampions,
     readSpellNames = (champion) => readChampionScriptNames(leaguePath(), champion),
@@ -145,6 +158,7 @@ export class DamageRecorder {
     this.readGame = readGame;
     this.readMatch = readMatch;
     this.readItems = readItems;
+    this.readAugments = readAugments;
     this.readChampions = readChampions;
     this.capture = captureFactory({ leaguePath, onUpdate: (state) => { this.packet = state; },
       onHelperExit: () => this.cleanupTemporarySessions() });
@@ -160,11 +174,14 @@ export class DamageRecorder {
     const matchTotals = official
       ? { ...this.matchTotals, [target]: withCapturedSources(official, damage.meter?.total) }
       : this.matchTotals;
+    // Timers only mean something while the game runs, so saved games leave them out.
+    const objectives = this.finalized || this.error ? null : this.objectives;
     return { ...this.packet, busy: !!this.capture.busy, samples: this.samples,
       sessionDirectory: this.sessionDirectory || null, gameTime: this.gameTime ?? null,
       originalLogSaved: !!this.originalLogSaved, retainResearch: this.retainResearch, error: this.error || null,
       matchTotals: matchTotals || null, team: this.teamSnapshot(), gold: this.goldSnapshot(),
       takedowns: teamFromTakedowns(this.live, this.roster, this.activePlayerId),
+      ...(objectives && { objectives }),
       ...damage, fightGap: this.fightGap };
   }
   status(target, savedId) {
@@ -230,9 +247,13 @@ export class DamageRecorder {
     this.teamFeed?.close();
     this.teamFeed = null;
     this.roster = null;
+    this.objectives = null;
     this.savedUnreadableKeyframe = false;
     this.activePlayerId = null;
-    this.itemRequests = 0;
+    // League can get a patch while the app stays open. The old lists stay in
+    // use until the new ones are here.
+    this.itemRetryAt = 0; this.championNamesRetryAt = 0;
+    this.itemsRead = false; this.augmentsRead = false; this.championsRead = false;
     this.lastNames = null;
     this.sessionDirectory = path.join(this.temporaryDirectory || this.directory,
       new Date(this.startedAt).toISOString().replaceAll(':', '-') + '-' + crypto.randomUUID().slice(0, 8));
@@ -241,9 +262,12 @@ export class DamageRecorder {
     this.live = new DamageLive(path.join(this.sessionDirectory, 'raw-ipv4.pcapng'), this.fightGap,
       { readSpellNames: this.readSpellNames });
     if (this.itemNames) this.live.sourceNames.addItemNames(this.itemNames);
+    if (this.augmentNames) this.live.sourceNames.addAugmentNames(this.augmentNames);
     this.live.setAntiHealItems(this.antiHealItems);
     this.live.setAntiShieldItems(this.antiShieldItems);
     if (this.penCatalog) this.live.setPenCatalog(this.penCatalog);
+    if (this.defenseCatalog) this.live.setDefenseCatalog(this.defenseCatalog);
+    if (this.championRoles) this.live.setChampionRoles(this.championRoles);
     if (this.itemPrices) this.live.setItemPrices(this.itemPrices);
     this.finalized = false;
     try {
@@ -287,11 +311,17 @@ export class DamageRecorder {
       // Allowlist avoids retaining unrelated client/account data.
       const players = (data.allPlayers || []).map((p) => ({ riotId: p.riotId, summonerName: p.summonerName,
         championName: p.championName, rawChampionName: p.rawChampionName, team: p.team, isDead: p.isDead, scores: p.scores,
+        ...(Number.isFinite(p.level) && { level: p.level }),
         ...(p.position && { position: p.position }) }));
-      // At game time 0 the roster lists the local player first.
-      if (this.gameTime >= 1 && players.length) this.roster = players;
       const receivedAt = new Date().toISOString();
       this.live.sample(data, Date.parse(requestedAt), Date.parse(receivedAt));
+      // Extra information only. A surprise in it must never end the recording.
+      try { this.objectives = readObjectives(data); } catch { this.objectives = null; }
+      // At game time 0 the roster lists the local player first. Transformed
+      // champions keep their own name here. The saved samples stay as received.
+      if (this.gameTime >= 1 && players.length) this.roster = this.live.rosterView(players);
+      // The end of the last game may have asked for these before League got a patch.
+      if (!this.samples) this.itemsRead = this.augmentsRead = this.championsRead = false;
       this.requestItemNames();
       void this.requestChampionNames();
       if (this.samples < 7200) {
@@ -319,7 +349,7 @@ export class DamageRecorder {
   }
   requestChampionNames() {
     if (this.championNamesRequest) return this.championNamesRequest;
-    if (!this.readChampions || this.championNames || Date.now() < (this.championNamesRetryAt || 0)) {
+    if (!this.readChampions || this.championsRead || Date.now() < (this.championNamesRetryAt || 0)) {
       return Promise.resolve();
     }
     this.championNamesRetryAt = Date.now() + 5000;
@@ -330,26 +360,52 @@ export class DamageRecorder {
         const id = Number(champion?.id);
         if (Number.isInteger(id) && id > 0 && typeof champion.name === 'string' && champion.name) names.set(id, champion.name);
       }
-      if (names.size) this.championNames = names;
+      const roles = championRoles(champions);
+      if (roles.size) {
+        this.championRoles = roles;
+        this.live?.setChampionRoles(roles);
+      }
+      if (names.size) {
+        this.championNames = names;
+        this.championsRead = true;
+      }
     }).catch(() => {}).finally(() => { this.championNamesRequest = null; });
     return this.championNamesRequest;
   }
   // Item names label damage from items the player no longer holds. The
   // descriptions name the Wounds items for the anti-heal advice.
   requestItemNames() {
-    if (!this.readItems || this.itemRequests >= 3 || this.itemNames) return;
-    this.itemRequests++;
+    const items = !!this.readItems && !this.itemsRead;
+    const augments = !!this.readAugments && !this.augmentsRead;
+    // The client may be restarting. Item advice and the Defense card need this
+    // list, so it is asked again until it is there.
+    if (!items && !augments || Date.now() < (this.itemRetryAt || 0)) return;
+    this.itemRetryAt = Date.now() + 5000;
+    if (augments) {
+      Promise.resolve().then(() => this.readAugments()).then((augments) => {
+        if (!Array.isArray(augments) || !augments.length || this.augmentsRead) return;
+        this.augmentsRead = true;
+        this.augmentNames = augments.map((augment) => ({ augmentNameId: augment?.augmentNameId, nameTRA: augment?.nameTRA }));
+        // The first name of an augment stays, so the old list has to go.
+        this.live?.sourceNames.augments.clear();
+        this.live?.sourceNames.addAugmentNames(this.augmentNames);
+      }).catch(() => {});
+    }
+    if (!items) return;
     Promise.resolve().then(() => this.readItems()).then((items) => {
-      if (!Array.isArray(items) || !items.length || this.itemNames) return;
+      if (!Array.isArray(items) || !items.length || this.itemsRead) return;
+      this.itemsRead = true;
       this.itemNames = items.map((item) => ({ id: item?.id, name: item?.name }));
       this.antiHealItems = antiHealItemIds(items);
       this.antiShieldItems = antiShieldItemIds(items);
       this.penCatalog = penItemCatalog(items);
+      this.defenseCatalog = defenseCatalog(items);
       this.itemPrices = itemPriceMap(items);
       this.live?.sourceNames.addItemNames(this.itemNames);
       this.live?.setAntiHealItems(this.antiHealItems);
       this.live?.setAntiShieldItems(this.antiShieldItems);
       this.live?.setPenCatalog(this.penCatalog);
+      this.live?.setDefenseCatalog(this.defenseCatalog);
       this.live?.setItemPrices(this.itemPrices);
     }).catch(() => {});
   }
@@ -401,6 +457,7 @@ export class DamageRecorder {
     this.syncBeforeRecording();
     // The stat blocks name each champion's team outright.
     this.live?.setTeamIds(new Map([...frame.heroes].map(([id, stats]) => [id, stats.team])));
+    this.live?.setTeamDamage(frame.heroes);
     if (!this.retainResearch) return;
     try {
       // Keep independent per-hit truth for scoring bursts in development recordings.

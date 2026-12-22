@@ -37,8 +37,10 @@ const SHARED_PRIOR_HITS = 4;
 const SHARED_PRIOR_DAMAGE = 120;
 
 export class TeamLiveEstimate {
-  constructor({ owner = null } = {}) {
+  // `onKill` hears what the killer dealt to the victim before its death.
+  constructor({ owner = null, onKill = null } = {}) {
     this.owner = owner;
+    this.onKill = onKill;
     this.teams = new Map();
     this.heroes = new Map();
     this.groups = new Map();
@@ -273,18 +275,19 @@ export class TeamLiveEstimate {
     for (const [targetId, death] of this.deaths) {
       if (!death.seen && ++death.ticks < DEATH_SETTLE_TICKS) continue;
       this.deaths.delete(targetId);
-      if (targetId !== this.owner) this.reconcile(targetId, death);
+      const time = this.hero(targetId).lethal?.time ?? death.time ?? this.lastTime;
+      if (targetId !== this.owner) this.reconcile(targetId, death, time);
+      this.reportKill(targetId, death, time);
       this.hero(targetId).recent = [];
     }
   }
   // The assisters' estimates for the fight give way to the reported damage.
   // Extra assist credit comes out of the killer's estimate. When assists
   // were overestimated, some of the health loss may itself be misattributed.
-  reconcile(targetId, death) {
+  reconcile(targetId, death, time) {
     const hero = this.hero(targetId);
     const lethal = hero.lethal;
     hero.lethal = null;
-    const time = lethal?.time ?? death.time ?? this.lastTime;
     const recent = hero.recent.filter((event) => event.time >= time - ASSIST_WINDOW_SECONDS);
     const rescale = (sourceId, wanted) => {
       const events = recent.filter((event) => event.sourceId === sourceId);
@@ -304,6 +307,23 @@ export class TeamLiveEstimate {
     const overkill = lethal ? Math.max(0, death.final - lethal.amount) : 0;
     const killerAdjustment = surplus > 0 ? surplus / 2 : surplus;
     rescale(death.killer, (estimated) => Math.max(death.final, estimated + killerAdjustment + overkill));
+  }
+  // League reports every assister's damage over the last 20 seconds, but only
+  // the last hit of the killer. The hits seen here fill in the rest, so both
+  // are counted the same way.
+  reportKill(targetId, { killer, final }, time) {
+    if (!this.onKill || killer === null || !(final > 0) || !this.opposed(killer, targetId)) return;
+    let amount = 0;
+    let estimated = false;
+    for (let index = this.events.length - 1; index >= 0; index--) {
+      const event = this.events[index];
+      // Hits are stored in order, give or take the wait for their marker.
+      if (event.time < time - ASSIST_WINDOW_SECONDS - 5) break;
+      if (event.sourceId !== killer || event.targetId !== targetId || event.time < time - ASSIST_WINDOW_SECONDS) continue;
+      amount += event.amount;
+      if (!event.exact) estimated = true;
+    }
+    this.onKill({ sourceId: killer, targetId, final, amount: Math.max(final, amount), estimated: estimated && amount > final });
   }
   // Damage to opposing champions per source after a game time, and how much
   // of it comes from the local player's exact hit stream.

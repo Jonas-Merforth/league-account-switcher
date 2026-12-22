@@ -35,6 +35,7 @@ test('decodes the three schools and reverses the endpoints for received damage',
     candidateScriptHash: 0,
     candidateMissileHash: 0,
     candidateSlot: 0,
+    hitKind: 0,
     statDirection: 'outgoing'
   };
   assert.deepEqual(decodeDamageStatEvent(outgoing), expected);
@@ -149,7 +150,7 @@ test('decodes the hero stat snapshot in its live and spectator forms', async () 
   const live = Buffer.concat([Buffer.of(0x3d), spectator]);
   assert.equal(createHash('sha256').update(live).digest('hex'), 'f7a32bbf5e23e7fbb4ec06c5114f379e1252de38a6023a0328d6312478df6d67');
   const expected = {
-    team: 100, kills: 7, deaths: 3, assists: 11,
+    team: 100, kills: 7, deaths: 3, assists: 11, cs: 0,
     damageDealt: { total: 81234.5, physical: 50000.25, magic: 30000.25, true: 1234 },
     damageToChampions: { total: 23456.75, physical: 12000.5, magic: 10000.25, true: 1456 },
     damageTaken: { total: 19876.5, physical: 9000, magic: 8000.5, true: 2876 }

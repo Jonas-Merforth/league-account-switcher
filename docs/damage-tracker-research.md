@@ -861,9 +861,17 @@ and assist established two sources for the live Takedowns view:
 
 The card sums these records for identified opposing champions from the
 start of the recording. It excludes zero-damage assists and keeps the
-killer's final hit separate from the assister's damage by school. These
+killer's part separate from the assister's damage by school. These
 amounts cover a subset of champion damage and can overlap the spectator
 totals. They are displayed as their own measurement.
+
+League reports the whole fight for an assister but only the last hit for the
+killer. On its own that hit was about a fifth of what the killer dealt in the
+20 seconds before the kill, so whoever finished the kills ranked too low. Since
+December 22 the killer's part is the damage seen from them in those 20 seconds.
+Against the exact hits of 1,632 recorded kills, the local player's part was
+exact (264,694 against 264,666 over 177 kills). For everyone else the median
+error per kill fell from 79% to 7%, and the sum reached 95% of the real one.
 
 | Game | Verified positive records | Captured takedown damage | Share of all opposing-champion damage in the replay |
 | --- | ---: | ---: | ---: |
@@ -1195,6 +1203,43 @@ marker of this kind can add a champion to a frame it dealt no damage in.
   estimate, even after reconciling assists.
 - Without spectator totals the estimate is never corrected, so its error
   carries through the whole game.
+
+### Live Stats audit, December 22
+
+All 201 recordings with a usable capture were replayed through the app code: 181
+ARAM Mayhem games, 16 on Summoner's Rift and 4 in the Practice Tool, on 16.22 to
+16.24. Damage dealt, taken and mitigated matched League's totals to about 0.01%
+in the 172 complete games, and the player's gold to 0.1%.
+
+Findings that change how the packets are read:
+
+- **Own gold is sent, not estimated.** Replication bank 0 holds unspent gold
+  (field 0) and total gold earned (field 1) for the local champion only.
+- **Byte 20 of the damage body tells attacks from effects.** The spell slot
+  missed attacks that an ability replaces, so the share of basic attacks read
+  10% where it was 17%.
+- **Death Recap lists every attacker.** The entries before the outgoing one hold
+  the attacker's object ID and three damage schools. They were there in all 106
+  recaps on 16.24 and named the same top attacker as the captured hits in 105.
+- **Heals say what caused them.** The 52-byte body holds the spell (28), the
+  script (8), the effect (40) and a kind (48). Lifesteal and omnivamp use kind
+  `0x0756`. The kind has two bytes: in 23% of all healing the two bytes after it
+  held leftovers of another event. The root `0x0191c3a3` is the ARAM health
+  pack, `0x08da1806` the fountain (60 of 65 bursts fell within 20 seconds of a
+  purchase). The effect `0xf86f3d33` (SpellOriginPerk) marks a rune, and the
+  script then names it: `0x015903a5` Triumph, `0x0aecea51` Conqueror,
+  `0x0e9c7a13` Fleet Footwork. The spell in front only set the rune off.
+- **`mitigated` in a hit on the player includes shields.** Together with what got
+  through it is the damage before Armor, Magic Resist and shields, checked on
+  117,899 hits. The Defense card builds on it.
+- **Damage without a name fell from 3.8% to 0.3%** through a short table of
+  script hashes (`damageEffects.js`), and damage named after an item the player
+  never owned from 1.2% to 0.004%.
+
+Approaches that were tried and dropped: enemy penetration in the tank formula,
+defense hints for mages and marksmen, learned shield durations, a lower
+anti-heal line for enchanters, a separate CS estimate for enemy junglers, and
+team-wide mitigated damage, whose position is not confirmed on 16.24.
 
 ### Repeatable fight estimate audit
 

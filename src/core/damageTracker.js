@@ -5,6 +5,15 @@ const ESTIMATED_RECAP_LIMIT = 45;
 // An ultimate or summoner spell cast this long before the first linked hit
 // still opens the Death Recap window.
 const RECAP_CAST_LEAD = 20;
+// A hit can reach the app a few milliseconds outside League's recap window.
+const RECAP_EDGES_MS = [0, 5, -5, 20, -20, 50, -50];
+
+// The fight worth showing: the running one, or the last one with damage from
+// the player. A poke that was never answered must not replace it.
+export function fightToShow(fights) {
+  const latest = fights?.at(-1) ?? null;
+  return latest && !latest.active && !(latest.total > 0) ? fights.findLast((fight) => fight.total > 0) ?? latest : latest;
+}
 
 // League counts the damage each hit reports, including overkill.
 function summarize(events, duration) {
@@ -133,24 +142,49 @@ export class DamageTracker {
       }
       fightActivity = confirmed.reverse();
     }
-    const recapIsLatest = deathRecap && !fightActivity.some((e) => e.packetTime > resumeAfter);
-    let recap = null;
-    if (recapIsLatest) {
+    // League's damage taken counts every source, whatever the target filter.
+    // Attacker IDs are hero object IDs when the attacker is a champion.
+    const attackerKind = (event) => targetKinds?.get(Number(event.sourceId)) ?? 'unclassified';
+    const received = this.events.filter((e) => e.incoming && String(e.targetId) === sourceId);
+    // What hit the player during one fight, by attacker.
+    const takenIn = (duration, inside) => {
+      const { parties, ...sum } = splitByParty(received.filter(inside), duration, (e) => e.sourceId, attackerKind);
+      return { ...sum, attackers: parties };
+    };
+    const buildRecap = () => {
       const recapStart = deathAt - deathRecap.duration * 1000;
-      const recapEvents = fightEvents.filter((e) => e.packetTime >= recapStart && e.packetTime <= deathAt);
-      recap = summarize(recapEvents, deathRecap.duration);
+      const within = (from = 0, to = 0) => (e) => e.packetTime >= recapStart + from && e.packetTime <= deathAt + to;
+      let recap = summarize(fightEvents.filter(within()), deathRecap.duration);
       const { schools: recapSchools, displayTypes } = deathRecap;
       if (recapSchools) {
         const schools = Object.entries(recapSchools);
         const total = schools.reduce((amount, [, value]) => amount + value, 0);
-        const sourcesMatch = schools.every(([type, value]) => Math.abs(recap.types[type] - value) < 0.05) &&
-          recap.types.unknown === 0;
+        const agrees = (summary) => schools.every(([type, value]) => Math.abs(summary.types[type] - value) < 0.05) &&
+          summary.types.unknown === 0;
+        // Only a list that adds up to League's own totals is shown.
+        for (const from of agrees(recap) ? [] : RECAP_EDGES_MS) {
+          const match = RECAP_EDGES_MS.map((to) => summarize(fightEvents.filter(within(from, to)), deathRecap.duration)).find(agrees);
+          if (match) { recap = match; break; }
+        }
+        const sourcesMatch = agrees(recap);
         recap = { total, dps: deathRecap.duration > 0 ? total / deathRecap.duration : null,
           duration: deathRecap.duration, types: recapSchools, fromDeathRecap: true,
           ...(displayTypes && { displayTotal: Object.values(displayTypes).reduce((sum, value) => sum + value, 0), displayTypes }),
           sources: sourcesMatch ? recap.sources : [], sourcesUnavailable: !sourcesMatch };
       }
-    }
+      recap.taken = deathRecap.attackers ? takenFromRecap(deathRecap) : takenIn(deathRecap.duration, within());
+      return recap;
+    };
+    // League lists what every attacker dealt in the recap window.
+    const takenFromRecap = ({ attackers: list, duration }) => {
+      const rows = list.map(({ id, schools }) => ({ id: String(id), schools,
+        amount: Object.values(schools).reduce((sum, value) => sum + value, 0) })).filter((row) => row.amount > 0);
+      const types = Object.fromEntries(TYPES.map((type) => [type, rows.reduce((sum, row) => sum + (row.schools[type] || 0), 0)]));
+      const total = rows.reduce((sum, row) => sum + row.amount, 0);
+      return { total, dps: duration > 0 ? total / duration : null, duration, types,
+        attackers: rows.map(({ id, amount, schools }) => ({ id, kind: attackerKind({ sourceId: id }), amount,
+          types: { ...Object.fromEntries(TYPES.map((type) => [type, 0])), ...schools } })).sort((a, b) => b.amount - a.amount) };
+    };
     const fights = [];
     for (const [index, event] of fightActivity.entries()) {
       let fight = fights.at(-1);
@@ -164,10 +198,6 @@ export class DamageTracker {
       fight.lastPacketTime = event.packetTime;
     }
     const last30 = eligible.filter((e) => e.time > now - 30);
-    // League's damage taken counts every source, whatever the target filter.
-    // Attacker IDs are hero object IDs when the attacker is a champion.
-    const attackerKind = (event) => targetKinds?.get(Number(event.sourceId)) ?? 'unclassified';
-    const received = this.events.filter((e) => e.incoming && String(e.targetId) === sourceId);
     const { parties: attackers, ...taken } = splitByParty(received, now - this.startedAt, (e) => e.sourceId, attackerKind);
     // Death Recap lists the ultimates and summoner spells of everyone who hit
     // the player, plus the player's own. The earliest one opens the window,
@@ -190,6 +220,32 @@ export class DamageTracker {
     };
     // The player's damage by target follows the target filter, like the totals.
     const { parties: targets, ...dealt } = splitByParty(eligible, now - this.startedAt, (e) => String(e.targetId), kindOf);
+    const views = fights.map((f) => {
+      const active = now - f.end < this.fightGap;
+      // While it runs, the window reaches up to the pause that would close it.
+      const windowEnd = estimateRecap ? Math.min(now, f.end + this.fightGap) : f.end;
+      const end = active ? windowEnd : f.end;
+      let start = estimateRecap ? Math.max(f.start, windowEnd - ESTIMATED_RECAP_LIMIT) : f.start;
+      // Long recaps start on the first remaining event, even if the
+      // oldest part of the 45-second window was quiet.
+      if (estimateRecap && start > f.start && start <= f.end) {
+        let first = f.first;
+        while (first < f.last && fightActivity[first].time < start) first++;
+        start = fightActivity[first].time;
+      }
+      if (estimateRecap) start = openingCast(f, start, windowEnd)?.time ?? start;
+      // League's recap total also counts the hits between that cast and the
+      // linked fight, which belong to the previous one here.
+      const events = start === f.start ? f.events : fightActivity.filter((e) =>
+        !e.incoming && e.amount !== undefined && e.time >= start && e.time <= f.end);
+      return { start, end, active, lastHit: f.end, ...summarize(events, end - start) };
+    });
+    // The recap stays until the next fight, and comes back after pokes the
+    // player never answered.
+    const since = fights.map((f, index) => ({ f, view: views[index] })).filter(({ f }) => f.lastPacketTime > resumeAfter);
+    const recap = deathRecap && since.every(({ view }) => !view.active && !(view.total > 0)) ? buildRecap() : null;
+    const shown = fightToShow(views);
+    if (shown) shown.taken = takenIn(shown.end - shown.start, (e) => e.time >= shown.start && e.time <= shown.lastHit);
     return { gameId: this.gameId, startedAt: this.startedAt, partial: this.startedAt > 0,
       incoming: { ...taken, attackers },
       dealt: { ...dealt, targets },
@@ -198,24 +254,7 @@ export class DamageTracker {
       total: summarize(eligible, now - this.startedAt),
       last30: summarize(last30, Math.min(30, now - this.startedAt)),
       deathRecap: recap,
-      fights: fights.map((f) => {
-        const active = now - f.end < this.fightGap;
-        const end = estimateRecap ? Math.min(now, f.end + this.fightGap) : f.end;
-        let start = estimateRecap ? Math.max(f.start, end - ESTIMATED_RECAP_LIMIT) : f.start;
-        // Long recaps start on the first remaining event, even if the
-        // oldest part of the 45-second window was quiet.
-        if (estimateRecap && start > f.start && start <= f.end) {
-          let first = f.first;
-          while (first < f.last && fightActivity[first].time < start) first++;
-          start = fightActivity[first].time;
-        }
-        if (estimateRecap) start = openingCast(f, start, end)?.time ?? start;
-        // League's recap total also counts the hits between that cast and the
-        // linked fight, which belong to the previous one here.
-        const events = start === f.start ? f.events : fightActivity.filter((e) =>
-          !e.incoming && e.amount !== undefined && e.time >= start && e.time <= f.end);
-        return { start, end, active, ...summarize(events, end - start) };
-      }) };
+      fights: views };
   }
 }
 

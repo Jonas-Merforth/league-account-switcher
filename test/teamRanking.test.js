@@ -61,10 +61,14 @@ test('ranks the local player against teammates on every stat', () => {
   assert.equal(dmgGold.of, 3);
   assert.ok(Math.abs(dmgGold.rows[1].value - 1.4) < 1e-9);
 
-  // Damage dealt per damage taken uses confirmed totals from the same moment.
+  // Damage dealt and taken both include the live part: Jinx 12,600 / 6,000.
   const dmgTaken = byId(rankings, 'dmgTaken');
   assert.deepEqual(dmgTaken.rows.map((row) => row.name), ['Ahri', 'Jinx', 'Leona']);
-  assert.equal(dmgTaken.rows[1].value, 2);
+  assert.equal(dmgTaken.rows[1].value, 2.1);
+  // A death counts at once, so the damage behind it has to as well.
+  const died = state();
+  died.team.teams[0].players[0].live.taken = 3000;
+  assert.equal(byId(teamRankings(died), 'tank').rows.find((row) => row.you).value, 4500);
 
   // Team kills are 12: Leona 13/12 caps at 100%, Jinx 10/12, Ahri 8/12.
   const kp = byId(rankings, 'kp');

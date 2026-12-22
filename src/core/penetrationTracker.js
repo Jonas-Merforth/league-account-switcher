@@ -9,10 +9,20 @@
 // - Live Client Data activePlayer.championStats & items (plus LCU items.json)
 //   for the player's own live penetration stats and owned pen items.
 
-import { buildsCrit, buildsDamage, compareDamageItems, damageItemCatalog, DEFAULT_DAMAGE_ITEMS, itemTraits } from './penetrationItems.js';
+import { armorPenSlotItem, buildKind, buildsCrit, buildsDamage, compareDamageItems, damageItemCatalog, DEFAULT_DAMAGE_ITEMS, goldLeft, itemTraits, sorcerersShoes, SPELL_BASE, woundsPick } from './penetrationItems.js';
 
 const MAX_UNITS = 4096;
 const MIN_HIT_DAMAGE = 0.005;
+// Hits this close together belong to one attack and what it carries.
+const SAME_ATTACK = .06;
+// 30% of both kinds once stacked.
+const TERMINUS_PEN = .30;
+// Enemies keep buying resistances while you save up. Over the next five minutes
+// they averaged 5 to 28% more Armor and 6 to 15% more MR, depending on mode and
+// minute (197 games). So an item is weighed against that, not against this second.
+const LOOK_AHEAD = { physical: 1.15, magic: 1.10 };
+// Below this, selling a finished item is not worth the gold it loses.
+const FULL_SWAP_MIN_GAIN = .10;
 
 export const PEN_PCT_RECOMMENDED_GAIN = 0.20;
 export const PEN_FLAT_PCT_MARGIN = 0.05;
@@ -266,6 +276,9 @@ function formatWhole(value) {
   return Math.round(value).toLocaleString('en-US');
 }
 
+// "Terminus adds +21% ... · +583 bonus dmg so far", also when only the sum is left.
+const sentence = (parts) => `${parts[0].startsWith('+') ? 'gave ' : ''}${parts.join(' · ')}`;
+
 export function penetrationAdvice({
   primarySchool,
   defaultSchool,
@@ -274,6 +287,7 @@ export function penetrationAdvice({
   currentPen,
   benchmarks,
   schools,
+  later = schools,
   enemies,
   localBuild = null,
   inventory = [],
@@ -282,10 +296,14 @@ export function penetrationAdvice({
   full = false,
   targetMix = {},
   ldrVsMortal = null,
+  procShares = null,
+  swings = 0,
+  noBoots = false,
   gameTime = null,
   antiHealRecommended = false,
   antiShieldRecommended = false,
-  antiShieldForTeammate = false
+  antiShieldForTeammate = false,
+  role = null
 }) {
   const seenEnemies = enemies.filter((enemy) => enemy.armor !== null || enemy.mr !== null);
   if (!seenEnemies.length) return null;
@@ -331,7 +349,7 @@ export function penetrationAdvice({
         parts.push(`+${formatWhole(totalBonus)} bonus dmg so far${splitNote}`);
       }
       const detail = parts.length
-        ? `${cur.itemName} ${parts.join(' · ')}.`
+        ? `${cur.itemName} ${sentence(parts)}.`
         : `${cur.itemName} equipped (stacks in combat).`;
       return { tone: 'ok', kind: 'owned', school, title: 'Your penetration', text: detail };
     }
@@ -356,12 +374,18 @@ export function penetrationAdvice({
     if (cur.hasGiantSlayer && avgGiantSlayer >= 0.02) parts.push(`+${formatPct(avgGiantSlayer)} Giant Slayer`);
     if (stats.currentBonusDmg >= 100) parts.push(`+${formatWhole(stats.currentBonusDmg)} bonus dmg so far`);
     const detail = parts.length
-      ? `${ownedLabel} ${parts.join(' · ')}.`
+      ? `${ownedLabel} ${sentence(parts)}.`
       : `${ownedLabel} equipped against ${Math.round(stats.weightedResist)} avg ${resistName}.`;
     return { tone: 'ok', kind: 'owned', school, title: 'Your penetration', text: detail };
   }
 
-  if (!buildsDamage(school, { build: localBuild, inventory, traits })) return null;
+  if (!buildsDamage(school, { build: localBuild, inventory, traits, role })) return null;
+
+  if (cur.slotTaken) {
+    const lethality = stats.flatPenGain >= .01 ? ` ${bench.flatLabel} still adds +${formatPct(stats.flatPenGain)} physical dmg.` : '';
+    return { tone: 'ok', kind: 'owned', school, title: 'Black Cleaver fills your Armor Pen slot',
+      text: `The shop allows only one. LDR, Mortal Reminder, Serylda’s and Terminus need it sold first.${lethality}` };
+  }
 
   const enoughDamage = stats.dealt >= PEN_PCT_MIN_DAMAGE || (Number.isFinite(gameTime) && gameTime >= 720 && stats.dealt >= 1000);
   const flatCompetitive = stats.pctPenGain <= stats.flatPenGain + PEN_FLAT_PCT_MARGIN;
@@ -378,44 +402,54 @@ export function penetrationAdvice({
     const wounds = school === 'physical' && (antiHealRecommended || ownsCalling);
     const preferLdr = wounds && !ownsCalling && isCritBuilder && ldrVsMortal?.ldrBeatsMortal && avgGiantSlayer >= 0.02;
     const comparison = localBuild && compareDamageItems({
-      school, build: localBuild, inventory, items, stats, shares: schoolShares, mortal: wounds && !preferLdr,
-      targetMix: targetMix[school], traits
+      school, build: localBuild, inventory, items, stats: later[school], shares: schoolShares, mortal: wounds && !preferLdr,
+      targetMix: targetMix[school], traits, procShares, swings, assassin: role === 'assassin',
+      otherStats: later[school === 'physical' ? 'magic' : 'physical']
     });
     if (comparison) {
-      const { pen, alternatives, close, split, penWins, cheaper, finish } = comparison;
+      const { pen, alternatives, penWins, finish, close, swap } = comparison;
       const other = alternatives[0];
-      const winner = penWins ? pen : other;
+      // Damage per 1,000 gold decides the order, so that is what the line shows.
+      const rate = ({ perGold }) => `+${(perGold * 100).toFixed(1)}%`;
+      const total = ({ gain, gold }) => `+${formatPct(gain)} for ${formatWhole(gold ?? pen.gold)}g`;
+      const figures = [pen.gain, other.gain];
+      const buy = ({ id, name, gold, gain }) => ({ id: id ?? null, name, gold: gold ?? null, gain });
       const top = enemies.filter(enemy => Number.isFinite(school === 'physical' ? enemy.armor : enemy.mr))
         .sort((a, b) => b[school].pctPenGain - a[school].pctPenGain)[0];
       const withTarget = { ...comparison, topTarget: top?.name };
       if (full) {
+        const worth = swap && swap.gain >= FULL_SWAP_MIN_GAIN;
+        const sold = swap?.name?.replaceAll("'", '’');
+        const cost = swap ? formatPct(Math.max(0, pen.gain - swap.gain)) : '0%';
+        const lost = worth ? [swap.health && `${swap.health} Health`, swap.armor && `${swap.armor} Armor`, swap.mr && `${swap.mr} MR`,
+          swap.attackSpeed && `${formatPct(swap.attackSpeed)} Attack Speed`, swap.special && `its ${swap.special}`].filter(Boolean) : [];
         return {
-          tone: 'info', kind: 'full-build', school, title: `Full build · ${pen.name} needs a swap`,
-          text: `Est. +${formatPct(pen.gain)} total damage, minus what you lose with the item you sell.`,
-          comparison: withTarget
+          tone: 'info', kind: 'full-build', school,
+          title: worth ? `Full build · swap ${sold} for ${pen.name}` : `Full build · ${pen.name} needs a swap`,
+          text: worth ? `Est. +${formatPct(swap.gain)} total damage${lost.length ? `. You give up ${lost.join(', ')}` : ''}.`
+            : `Est. +${formatPct(pen.gain)} total damage, minus what you lose with the item you sell.`,
+          ...(worth ? { detail: `${pen.name} adds ${total(pen)}, selling ${sold} costs ${cost === '0%' ? 'no damage' : cost}` }
+            : swap?.gain > 0 && { detail: `Best swap: ${sold}, only +${formatPct(swap.gain)}` }),
+          figures: [worth ? swap.gain : pen.gain], ...(worth && { buy: buy({ ...pen, gain: swap.gain }) }), comparison: withTarget
         };
       }
-      if (finish === 'other') {
-        return {
-          tone: 'info', kind: 'finish-first', school, title: `Finish ${other.name}, then ${pen.name}`,
-          text: `Est. total damage · ${other.name} +${formatPct(other.gain)} for ${formatWhole(other.gold)}g, then ${pen.name} +${formatPct(pen.gain)}`,
-          comparison: withTarget
-        };
-      }
-      const penFirst = finish === 'pen' || (penWins && !close && !split);
-      const note = preferLdr ? ' · ask an ally for anti-heal' : wounds ? ' · Mortal cuts healing' : '';
-      let title;
-      if (finish === 'pen') title = `Finish ${pen.name}`;
-      else if (close) title = 'Close call';
-      else if (split) title = `${cheaper} for value · ${winner.name} for damage`;
-      else if (penWins) title = `${pen.name} first`;
-      else title = other.gold ? `${other.name} first` : `More ${school === 'physical' ? 'AD' : 'AP'} first`;
-      const kind = penFirst ? (preferLdr ? 'ldr-over-mortal' : wounds ? 'mortal-reminder' : 'percent-pen')
-        : close ? 'close' : split ? 'tradeoff' : 'damage-first';
+      const penFirst = finish ? finish === 'pen' : penWins;
+      const [first, second] = penFirst ? [pen, other] : [other, pen];
+      const mortalPick = wounds && pen.name === items[3033]?.name;
+      // Mortal Reminder is a crit item. On-hit builds stay with the 800 gold
+      // part, other AD builds have Chempunk Chainsword.
+      const note = finish === 'other' ? '' : preferLdr ? ' · ask an ally for anti-heal' : mortalPick ? (penFirst ? ' · cuts healing' : ' · Mortal cuts healing')
+        : !wounds || inventory.includes(6609) ? '' : comparison.penId !== 3302 ? ' · Chempunk Chainsword cuts healing' : ownsCalling ? '' : ' · Executioner’s Calling cuts healing';
+      const name = first.lethality ? 'Lethality' : first.id ? first.name : `More ${school === 'physical' ? 'AD' : 'AP'}`;
       return {
         tone: penFirst ? 'warn' : 'info',
-        kind, school, title: title + note,
-        text: `Est. total damage · ${pen.name} +${formatPct(pen.gain)} vs ${other.name} +${formatPct(other.gain)}`,
+        kind: finish === 'other' ? 'finish-first' : penFirst ? (preferLdr ? 'ldr-over-mortal' : mortalPick ? 'mortal-reminder' : 'percent-pen') : 'damage-first', school,
+        title: (finish === 'other' ? `Finish ${name}, then ${pen.name}` : finish ? `Finish ${name}` : `${name} first`) + note,
+        text: finish ? `Est. total damage · ${first.name} ${total(first)}, then ${second.name} ${total(second)}`
+          : `Damage per 1,000 gold · ${first.name} ${rate(first)} vs ${second.name} ${rate(second)}${close ? ' · close call' : ''}`,
+        detail: finish ? `Already started, so it goes first. Per 1,000 gold ${rate(first)} vs ${rate(second)}` : `In total ${total(first)} vs ${total(second)}`,
+        ...(close && { closeCall: true }),
+        figures, buy: first.id ? buy(first) : { id: null, name, gold: null, gain: first.gain },
         comparison: withTarget
       };
     }
@@ -438,15 +472,24 @@ export function penetrationAdvice({
         kind: 'serpents-fang',
         school,
         title: 'Lethality + anti-shield (Serpent’s Fang)',
-        text: `Enemies average ${Math.round(stats.weightedResist)} Armor and rely on shields — Serpent’s Fang gives Lethality (+${formatPct(stats.flatPenGain)} for ${bench.flatLabel}) and cuts shields.`
+        text: `Enemies average ${Math.round(stats.weightedResist)} Armor and rely on shields. Serpent’s Fang gives Lethality (+${formatPct(stats.flatPenGain)} for ${bench.flatLabel}) and cuts shields.`
+      };
+    }
+    // The cheap step comes first, although the full item adds more in total.
+    const low = `Enemies average only ${Math.round(stats.weightedResist)} ${resistName}`;
+    const shoes = school === 'magic' && !noBoots && stats.shoesPenGain > 0 ? sorcerersShoes({ items, inventory, traits }) : null;
+    if (shoes) {
+      return {
+        tone: 'info', kind: 'flat-pen', school, title: `${shoes.name} before Void Staff`,
+        text: `+${shoes.magicFlat} Magic Pen for ${formatWhole(shoes.gold)}g adds +${formatPct(stats.shoesPenGain)} magic dmg, ${bench.percentLabel} for ${formatWhole(goldLeft(items, inventory, 3135))}g adds +${formatPct(stats.pctPenGain)}.`,
+        detail: `${low}. ${bench.flatLabel} would add +${formatPct(stats.flatPenGain)}`,
+        figures: [stats.flatPenGain, stats.pctPenGain], buy: { id: 3020, name: shoes.name, gold: shoes.gold, gain: stats.shoesPenGain * share }
       };
     }
     return {
-      tone: 'info',
-      kind: 'flat-pen',
-      school,
-      title: school === 'physical' ? 'Lethality effective · % Pen not urgent' : 'Flat Magic Pen effective · % Pen not urgent',
-      text: `Enemies average ${Math.round(stats.weightedResist)} ${resistName} — ${bench.flatLabel} adds +${formatPct(stats.flatPenGain)} ${schoolName} dmg (vs +${formatPct(stats.pctPenGain)} for ${bench.percentLabel}).`
+      tone: 'info', kind: 'flat-pen', school, title: school === 'physical' ? 'Lethality before % Armor Pen' : 'Flat Magic Pen before Void Staff',
+      text: `${low}: ${bench.flatLabel} adds +${formatPct(stats.flatPenGain)} ${schoolName} dmg, ${bench.percentLabel} +${formatPct(stats.pctPenGain)}.`,
+      figures: [stats.flatPenGain, stats.pctPenGain]
     };
   }
 
@@ -484,10 +527,16 @@ export class PenetrationTracker {
     };
     this.localStats = {
       attackDamage: 0, abilityPower: 0, attackRange: null,
-      critChance: 0, critDamage: null, hasInfinityEdge: false
+      critChance: 0, critDamage: null, hasInfinityEdge: false, attackSpeed: null
     };
+    this.itemDamage = new Map(); // item name -> own damage its effects dealt to champions
+    this.dealt = 0; // your damage to champions
+    this.dealtBefore = new Map(); // owned item ID -> the same when you bought it
+    this.burns = new Map(); // targetId -> the Liandry's burn these spells would keep up
+    this.lowHealthDamage = this.burnDamage = this.spellPower = this.otherDamage = 0;
     this.inventory = [];
     this.occupiedSlots = 0;
+    this.noBoots = false;
     this.hits = 0;
   }
 
@@ -502,17 +551,21 @@ export class PenetrationTracker {
     this.itemHealth = catalog.itemHealth || DEFAULT_PEN_CATALOG.itemHealth;
   }
 
-  resist({ id, armor, mr, bonusArmor, bonusMr, maxHealth, bonusHealth }) {
+  resist({ id, armor, mr, bonusArmor, bonusMr, health, maxHealth, bonusHealth }, time = null) {
     if (!id) return;
     let entry = this.resists.get(id);
     if (!entry) {
       if (this.resists.size >= MAX_UNITS) return;
-      this.resists.set(id, entry = { armor: null, mr: null, bonusArmor: null, bonusMr: null, maxHealth: null, bonusHealth: null });
+      this.resists.set(id, entry = { armor: null, mr: null, bonusArmor: null, bonusMr: null, health: null, maxHealth: null, bonusHealth: null });
     }
     if (Number.isFinite(armor)) entry.armor = armor;
     if (Number.isFinite(mr)) entry.mr = mr;
     if (Number.isFinite(bonusArmor)) entry.bonusArmor = bonusArmor;
     if (Number.isFinite(bonusMr)) entry.bonusMr = bonusMr;
+    if (Number.isFinite(health) && health >= 0) {
+      if (health === 0 && entry.health > 0 && Number.isFinite(time)) (entry.deaths ??= []).push(time);
+      entry.health = health;
+    }
     if (Number.isFinite(maxHealth) && maxHealth > 0) entry.maxHealth = maxHealth;
     if (Number.isFinite(bonusHealth) && bonusHealth >= 0) entry.bonusHealth = bonusHealth;
   }
@@ -530,6 +583,7 @@ export class PenetrationTracker {
     if (stats) {
       if (Number.isFinite(stats.attackDamage)) this.localStats.attackDamage = stats.attackDamage;
       if (Number.isFinite(stats.abilityPower)) this.localStats.abilityPower = stats.abilityPower;
+      if (Number.isFinite(stats.attackSpeed) && stats.attackSpeed > 0) this.localStats.attackSpeed = stats.attackSpeed;
       if (Number.isFinite(stats.attackRange) && stats.attackRange > 0) this.localStats.attackRange = stats.attackRange;
       if (Number.isFinite(stats.critChance) && stats.critChance >= 0) {
         this.localStats.critChance = stats.critChance > 1 ? clamp01(stats.critChance / 100) : clamp01(stats.critChance);
@@ -545,8 +599,11 @@ export class PenetrationTracker {
     const me = players.find((player) =>
       (active?.riotId && player.riotId === active.riotId) ||
       (active?.summonerName && player.summonerName === active.summonerName));
+    // Cassiopeia is the one champion the shop sells no boots to.
+    if (me) this.noBoots = /cassiopeia/i.test(`${me.rawChampionName} ${me.championName}`);
     if (me && Array.isArray(me.items)) {
       this.inventory = me.items.map(entry => baseItemId(entry?.itemID));
+      this.dealtBefore = new Map(this.inventory.map(id => [id, this.dealtBefore.get(id) ?? this.dealt]));
       // Slots 0 to 5 hold items. Consumables can be used up to make room.
       this.occupiedSlots = new Set(me.items.filter(entry => entry?.slot >= 0 && entry.slot < 6 && !entry.consumable)
         .map(entry => entry.slot)).size;
@@ -561,6 +618,8 @@ export class PenetrationTracker {
         baseItemId(physCompleted.itemID) === 3036 &&
         (this.catalog.giantSlayerMax ?? DEFAULT_PEN_CATALOG.giantSlayerMax) > 0;
       this.currentPen.physical.itemName = physCompleted?.displayName || null;
+      // Black Cleaver takes the one slot the shop allows for Armor Pen items.
+      this.currentPen.physical.slotTaken = !physCompleted && armorPenSlotItem(this.inventory) !== null;
       this.currentPen.magic.hasCompleted = !!magicCompleted;
       this.currentPen.magic.hasComponent = !!magicComponent && !magicCompleted;
       this.currentPen.magic.componentPercent = this.catalog.damageItems?.[4630]?.pen ?? DEFAULT_DAMAGE_ITEMS[4630].pen;
@@ -589,12 +648,35 @@ export class PenetrationTracker {
     return this.localStats.critChance >= 0.25 || this.localStats.hasInfinityEdge;
   }
 
+  // What the player builds, and the Wounds item that fits it.
+  localKind(physicalShare = null, role = null) {
+    if (role === 'tank' || role === 'enchanter') return role;
+    return buildKind({ build: this.localStats, inventory: this.inventory || [], traits: this.catalog.itemTraits, physicalShare });
+  }
+  woundsPick({ stop = null, physicalShare = null, last = null, role = null } = {}) {
+    return woundsPick({ kind: this.localKind(physicalShare, role), inventory: this.inventory || [],
+      items: this.catalog.damageItems ?? DEFAULT_DAMAGE_ITEMS, traits: this.catalog.itemTraits, stop, last });
+  }
+  // Six slots used, and no parts left that would combine and free one.
+  get localFull() {
+    return this.occupiedSlots === 6 && !this.inventory.some(id => this.catalog.itemTraits?.[id]?.part);
+  }
+  // Changes when the player buys or sells, not for wards, potions or moved items.
+  get buildKey() {
+    return this.inventory.filter(id => !this.catalog.itemTraits?.[id]?.minor).sort((a, b) => a - b).join();
+  }
+
   get localHasInfinityEdge() {
     return this.localStats.hasInfinityEdge;
   }
 
   resetHits() {
     this.targets.clear();
+    this.itemDamage.clear();
+    for (const id of this.dealtBefore.keys()) this.dealtBefore.set(id, 0);
+    this.dealt = 0;
+    this.burns.clear();
+    this.lowHealthDamage = this.burnDamage = this.spellPower = this.otherDamage = 0;
     this.hits = 0;
   }
 
@@ -604,7 +686,8 @@ export class PenetrationTracker {
       if (this.targets.size >= MAX_UNITS) return null;
       this.targets.set(id, bucket = {
         physical: 0, magic: 0, true: 0, mitigated: 0,
-        attacks: 0, physicalEffects: 0, magicEffects: 0,
+        attacks: 0, attackHits: 0, attackPower: 0, physicalEffects: 0, magicEffects: 0,
+        swings: 0, swungAt: null, landed: 0, landedAt: null,
         physMitigated: 0, magicMitigated: 0,
         physCurrentBonus: 0, physCurrentPctBonus: 0, physCurrentFlatBonus: 0,
         physPctExtra: 0, physFlatExtra: 0,
@@ -617,7 +700,7 @@ export class PenetrationTracker {
 
   // Records an outgoing personal damage hit using the target's live resists and
   // the local player's pen at the moment the hit landed.
-  recordHit({ targetId, schools, extraAmount = 0, group }) {
+  recordHit({ targetId, schools, extraAmount = 0, group, item = null, context = null }) {
     if (!targetId || !schools) return;
     const physical = Number.isFinite(schools.physical) && schools.physical > 0 ? schools.physical : 0;
     const magic = Number.isFinite(schools.magic) && schools.magic > 0 ? schools.magic : 0;
@@ -631,7 +714,14 @@ export class PenetrationTracker {
     bucket.physical += physical;
     bucket.magic += magic;
     bucket.true += trueDmg;
-    if (group === 'attack') bucket.attacks += physical;
+    if (group === 'attack') {
+      bucket.attacks += physical;
+      if (physical > 0 && this.localStats.attackDamage > 0) {
+        bucket.attackHits++;
+        bucket.attackPower += physical / this.localStats.attackDamage;
+      }
+    }
+    this.recordSwing(bucket, group === 'attack', total, context?.time);
     if (['item', 'rune', 'summoner', 'augment'].includes(group)) {
       bucket.physicalEffects += physical;
       bucket.magicEffects += magic;
@@ -645,7 +735,16 @@ export class PenetrationTracker {
       bucket.magicMitigated += mitigated * (magic / nonTrue);
     }
 
-    const res = this.resists.get(targetId);
+    const res = context ?? this.resists.get(targetId);
+    // Hits on minions and monsters arrive here too. Only champions have known resistances.
+    if (this.resists.has(targetId)) {
+      const spells = group === 'ability' ? magic : 0;
+      this.spellPower += spells / (this.localStats.abilityPower + SPELL_BASE.magic);
+      this.otherDamage += total - spells;
+      this.dealt += total;
+      if (item) this.itemDamage.set(item, (this.itemDamage.get(item) || 0) + total);
+    }
+    this.recordSpellEffects(targetId, { magic, trueDmg, group, context });
     if (physical > 0) {
       const armor = res?.armor ?? (magic === 0 ? inferResist(physical, mitigated, this.currentPen.physical) : null);
       if (armor !== null) this.accrueCounterfactual(bucket, 'phys', physical, armor, this.currentPen.physical, this.catalog.physicalPercent, this.catalog.physicalFlat);
@@ -654,6 +753,58 @@ export class PenetrationTracker {
       const mr = res?.mr ?? (physical === 0 ? inferResist(magic, mitigated, this.currentPen.magic) : null);
       if (mr !== null) this.accrueCounterfactual(bucket, 'magic', magic, mr, this.currentPen.magic, this.catalog.magicPercent, this.catalog.magicFlat);
     }
+  }
+
+  // Damage that grows with Attack Speed: attacks, and the effects that land with
+  // them. Those often arrive just before the attack itself.
+  recordSwing(bucket, attack, total, time) {
+    const together = (at) => at !== null && time - at <= SAME_ATTACK;
+    if (attack) {
+      bucket.swings += total + (together(bucket.landedAt) ? bucket.landed : 0);
+      bucket.swungAt = time ?? null;
+      bucket.landedAt = null;
+    } else if (together(bucket.swungAt)) bucket.swings += total;
+    else if (Number.isFinite(time)) {
+      bucket.landed = total + (together(bucket.landedAt) ? bucket.landed : 0);
+      bucket.landedAt = time;
+    }
+  }
+
+  // What Shadowflame and Liandry's would have added on this hit.
+  recordSpellEffects(targetId, { magic, trueDmg, group, context }) {
+    if (!(context?.maxHealth > 0)) return;
+    if (context.health > 0 && context.health < .4 * context.maxHealth) this.lowHealthDamage += magic + trueDmg;
+    if (group !== 'ability' || !Number.isFinite(context.time)) return;
+    // 2% max Health a second for 3 seconds, the first tick after half a second.
+    // Later spells extend the burn. It ends when the target dies.
+    const { time, maxHealth, mr } = context;
+    const pen = this.currentPen.magic;
+    const old = this.burns.get(targetId);
+    const running = this.settleBurn(targetId, time);
+    this.burns.set(targetId, { start: running ? time : time + .5, until: time + 3, last: running ? old.last : time,
+      rate: .02 * maxHealth * damageMultiplier(effectiveResist(mr ?? 0, pen.percent, pen.flat)) });
+  }
+
+  // Adds a burn's damage up to `now`. Returns whether it is still running.
+  settleBurn(targetId, now) {
+    const burn = this.burns.get(targetId);
+    if (!burn) return false;
+    // The hit that kills lands a moment before the health update that shows it.
+    const death = this.resists.get(targetId)?.deaths?.find((at) => at >= burn.last - .1) ?? Infinity;
+    const end = Math.min(burn.until, now, death);
+    if (end > burn.start) {
+      this.burnDamage += (end - burn.start) * burn.rate;
+      burn.start = end;
+    }
+    if (end < burn.until && end === death) { this.burns.delete(targetId); return false; }
+    return now < burn.until;
+  }
+
+  // Everything a hit is measured against. Take it when the packet arrives,
+  // because hits are only counted at the next poll.
+  hitContext(targetId, time) {
+    const res = this.resists.get(targetId);
+    return res ? { armor: res.armor, mr: res.mr, health: res.health, maxHealth: res.maxHealth, time } : null;
   }
 
   accrueCounterfactual(bucket, prefix, amount, resist, curPen, benchPct, benchFlat) {
@@ -680,7 +831,8 @@ export class PenetrationTracker {
     antiHealRecommended = false,
     antiShieldRecommended = false,
     antiShieldForTeammate = false,
-    enemyHealing = null
+    enemyHealing = null,
+    role = null
   } = {}) {
     if (!enemies.length) return null;
     const healingMap = enemyHealing instanceof Map ? enemyHealing
@@ -812,9 +964,30 @@ export class PenetrationTracker {
       });
     }
 
+    // Max Health divided by the share of your damage that gets through: how much
+    // damage this enemy takes to kill, with your own mix and penetration.
+    const raw = { physical: totalPhys, magic: totalMagic, true: totalTrue };
+    for (const row of rows) {
+      const bucket = this.targets.get(row.id);
+      raw.physical += bucket?.physMitigated || 0;
+      raw.magic += bucket?.magicMitigated || 0;
+    }
+    if (raw.physical + raw.magic + raw.true < 1000) {
+      raw.magic = this.localStats.abilityPower > this.localStats.attackDamage * .9 ? 1 : 0;
+      raw.physical = 1 - raw.magic;
+      raw.true = 0;
+    }
+    const rawTotal = raw.physical + raw.magic + raw.true;
+    for (const row of rows) {
+      const through = (raw.physical * damageMultiplier(row.physical.effectiveResist ?? 0) +
+        raw.magic * damageMultiplier(row.magic.effectiveResist ?? 0) + raw.true) / rawTotal;
+      row.effectiveHealth = row.maxHealth && row.armor !== null && row.mr !== null ? row.maxHealth / through : null;
+    }
+
     const hasResists = rows.some((row) => row.armor !== null || row.mr !== null);
     if (!hasResists && totalPhys + totalMagic + totalTrue <= 0) return null;
 
+    if (Number.isFinite(gameTime)) for (const id of [...this.burns.keys()]) this.settleBurn(id, gameTime);
     const totalDealt = totalPhys + totalMagic + totalTrue;
     const schoolShares = totalDealt > 0
       ? { physical: totalPhys / totalDealt, magic: totalMagic / totalDealt, true: totalTrue / totalDealt }
@@ -871,13 +1044,18 @@ export class PenetrationTracker {
         flatPenExtraDmg: rows.reduce((sum, row) => sum + row[school].flatPenExtraDmg, 0),
         weightedByHits
       };
+      if (school === 'magic' && totalDealt) {
+        const cur = this.currentPen.magic;
+        summary.shoesPenGain = avg((row) => penGain(row.mr, cur, { percent: cur.percent, flat: cur.flat + (this.catalog.damageItems?.[3020] ?? DEFAULT_DAMAGE_ITEMS[3020]).magicFlat }));
+        summary.lowHealthShare = this.lowHealthDamage / totalDealt;
+        // Burns don't grow with AP, so weigh them against what the same spells
+        // would deal today. Early fights still overstate them. The next five
+        // minutes brought about half of that share plus 7% (37 mage games).
+        const burns = this.burnDamage / (this.spellPower * (this.localStats.abilityPower + SPELL_BASE.magic) + this.otherDamage);
+        summary.burnShare = burns > 0 ? .07 + .55 * burns : 0;
+      }
       if (school === 'physical') {
         summary.attackShare = dealt ? rows.reduce((sum, row) => sum + (this.targets.get(row.id)?.attacks || 0), 0) / dealt : 0;
-        const serylda = this.catalog.damageItems?.[6694] ?? DEFAULT_DAMAGE_ITEMS[6694];
-        const cur = this.currentPen.physical;
-        const next = { percent: combinePercentPen(cur.percent, serylda.pen, cur), flat: cur.flat };
-        for (const row of seen) row.physical.seryldaGain = penGain(row.armor, cur, next);
-        summary.seryldaGain = avg(row => row.physical.seryldaGain);
         summary.magicGiantSlayer = totalMagic ? rows.reduce((sum, row) => sum + row.giantSlayer * row.dealt.magic, 0) / totalMagic : 0;
         summary.avgGiantSlayer = avg((row) => row.giantSlayer);
         summary.ldrGain = avg((row) => row.physical.ldrGain);
@@ -896,7 +1074,8 @@ export class PenetrationTracker {
         const attackDamage = weightedByHits && school === 'physical' ? bucket?.attacks || 0 : 0;
         const spellDamage = weightedByHits ? row.dealt[school] - attackDamage - (bucket?.[`${school}Effects`] || 0) : 0;
         return {
-          stats: row[school],
+          row,
+          weight: ((weightedByHits ? row.dealt[school] : 0) + prior) / weightSum,
           attacks: (attackDamage + prior * attacks) / weightSum,
           spells: (spellDamage + prior * spells) / weightSum
         };
@@ -908,8 +1087,46 @@ export class PenetrationTracker {
       physical: summarizeSchool('physical'),
       magic: summarizeSchool('magic')
     };
+    // What each item's penetration is worth against the resistances of the next
+    // minutes, for buying advice. The card itself shows today's values.
+    const later = {};
+    for (const school of ['physical', 'magic']) {
+      const own = this.currentPen[school];
+      const flat = (amount) => ({ percent: own.percent, flat: own.flat + amount });
+      const percent = (amount) => ({ percent: combinePercentPen(own.percent, amount, own), flat: own.flat });
+      const next = school === 'physical'
+        ? { pctPenGain: percent(this.catalog.physicalPercent), ldrGain: percent(this.catalog.physicalPercent), mortalPenGain: percent(mortalPct),
+            seryldaGain: percent(this.catalog.damageItems?.[6694]?.pen ?? DEFAULT_DAMAGE_ITEMS[6694].pen), flatPenGain: flat(this.catalog.physicalFlat), terminusPenGain: percent(TERMINUS_PEN) }
+        : { pctPenGain: percent(this.catalog.magicPercent), flatPenGain: flat(this.catalog.magicFlat),
+            shadowPenGain: flat(this.catalog.damageItems?.[4645]?.magicFlat ?? 15), terminusPenGain: percent(TERMINUS_PEN) };
+      const keys = Object.keys(next);
+      const average = { through: 0 };
+      for (const key of keys) average[key] = 0;
+      targetMix[school] = targetMix[school].map(({ row, weight, attacks, spells }) => {
+        const resist = (school === 'physical' ? row.armor : row.mr) * LOOK_AHEAD[school];
+        const stats = {};
+        for (const key of keys) {
+          stats[key] = penGain(resist, own, next[key]);
+          if (key === 'ldrGain') stats[key] = (1 + stats[key]) * (1 + row.giantSlayer) - 1;
+          average[key] += weight * stats[key];
+        }
+        average.through += weight * damageMultiplier(effectiveResist(resist, own.percent, own.flat));
+        return { attacks, spells, stats };
+      });
+      later[school] = { ...schools[school], ...average };
+    }
+
+    const sum = (key) => rows.reduce((total, row) => total + (this.targets.get(row.id)?.[key] || 0), 0);
+    const attackHits = sum('attackHits');
+    if (attackHits) later.physical.perAttack = sum('attackPower') / attackHits * this.localStats.attackDamage;
+    const swings = totalDealt ? sum('swings') / totalDealt : 0;
 
     const traits = this.catalog.itemTraits ?? {};
+    // Share of your damage an owned item's effect deals, since you have it.
+    const procShares = new Map();
+    for (const [id, before] of this.dealtBefore) {
+      if (this.dealt - before >= PEN_PCT_MIN_DAMAGE) procShares.set(id, (this.itemDamage.get(traits[id]?.name) || 0) / (this.dealt - before));
+    }
     const buildSchools = ['physical', 'magic'].filter(school =>
       buildsDamage(school, { build: this.localStats, inventory: this.inventory, traits }));
     let defaultSchool;
@@ -988,6 +1205,7 @@ export class PenetrationTracker {
       currentPen,
       benchmarks,
       schools,
+      later,
       enemies: enemyRows,
       localBuild,
       inventory: this.inventory,
@@ -997,10 +1215,14 @@ export class PenetrationTracker {
       // Parts still free up a slot once they are combined.
       full: this.occupiedSlots === 6 && !this.inventory.some(id => traits[id]?.part),
       ldrVsMortal,
+      procShares,
+      swings,
+      noBoots: this.noBoots,
       gameTime,
       antiHealRecommended,
       antiShieldRecommended,
-      antiShieldForTeammate
+      antiShieldForTeammate,
+      role
     });
 
     return {

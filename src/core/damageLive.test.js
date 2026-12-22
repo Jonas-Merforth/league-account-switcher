@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DamageLive } from './damageLive.js';
 import { teamFromTakedowns } from './damageTeam.js';
+import { decodeCombatBody } from './damageCombatBody.js';
+import { DEFAULT_DAMAGE_ITEMS, goldAfter, goldLeft, woundsPick } from './penetrationItems.js';
+import { elfHash, fnvHash } from './spellHash.js';
 
 const player = (name, model, riotId = `${name}#1`) => ({ riotId, championName: name, rawChampionName: `game_character_displayname_${model}` });
 const sample = (gameTime, players, me = 'Galio#1') => ({ gameData: { gameTime }, activePlayer: { riotId: me }, allPlayers: players });
@@ -46,8 +49,12 @@ test('takedown subtotals retain early packets and include only identified opposi
   live.owner = ids[2];
   live.sample(sample(200, rosterWithTeams), 0, 0);
   assert.deepEqual(teamFromTakedowns(live, rosterWithTeams, 'Galio#1'), [{ side: 'ally', players: [
-    { name: 'Miss Fortune', team: 100, you: false, finalHits: 80, physical: 6, magic: 15, true: 2, total: 103 }
+    { name: 'Miss Fortune', team: 100, you: false, finalHits: 80, onKills: 80, physical: 6, magic: 15, true: 2, total: 103 }
   ] }]);
+  // Once the fight before a kill is known, the killer's part covers all of it.
+  live.completeKill({ sourceId: ids[0], targetId: ids[3], final: 40, amount: 240, estimated: true });
+  const [{ players: [row] }] = teamFromTakedowns(live, rosterWithTeams, 'Galio#1');
+  assert.deepEqual([row.finalHits, row.onKills, row.total, row.estimated], [80, 280, 303, true]);
 });
 
 test('names champions from the roster order when the opening spawns were missed', () => {
@@ -207,4 +214,100 @@ test('uses exact captured incoming damage for the local player on the healing sn
   const snap = live.snapshot('champion');
   const me = snap.healing.players.find((p) => p.you);
   assert.equal(me.taken, 250);
+});
+
+test('names what healed the player: runes by themselves, upgrades by the item, the rest by its cause', () => {
+  const live = new DamageLive('unused.pcapng');
+  live.owner = 7;
+  live.heroes = new Map([[8, 'nami']]);
+  live.rosterNames.set('nami', 'Nami');
+  live.sourceNames.addItemNames([{ id: 6657, name: 'Rod of Ages' }, { id: 3803, name: 'Catalyst of Aeons' }]);
+  live.sourceNames.gameMode = 'KIWI';
+  const heal = (amount, cause, sourceId = 7) => { const key = live.healKey({ sourceId, cause }); live.ownHeals.set(key, (live.ownHeals.get(key) || 0) + amount); };
+  // Triumph set off by an ability. The spell in front is only the trigger.
+  heal(300, { root: 0x01234567, script: 0x015903a5, effect: fnvHash('SpellOriginPerk'), kind: 4 });
+  heal(200, { root: 1, script: 0x0bad0bad, effect: fnvHash('SpellOriginPerk'), kind: 0 });
+  heal(900, { root: 0x05bf74f4, script: 0, effect: 0, kind: 0 });
+  heal(500, { root: elfHash('6657'), script: elfHash('3803'), effect: fnvHash('SpellOriginItem'), kind: 0 });
+  heal(400, { root: 5, script: 6, effect: 7, kind: 1878 });
+  heal(250, { root: 0x0191c3a3, script: 0, effect: 0, kind: 0 });
+  heal(100, { root: 9, script: 9, effect: 9, kind: 9 }, 8);
+  assert.deepEqual(live.healSources().map(({ group, name, amount }) => [group, name, amount]), [
+    ['augment', 'Slime Time', 900], ['item', 'Rod of Ages', 500], ['attack', 'Lifesteal and omnivamp', 400], ['rune', 'Triumph', 300],
+    ['other', 'Health packs', 250], ['rune', 'Runes', 200], ['ally', 'Nami', 100]]);
+  // Slime Time is a Mayhem augment, so the Rift never names it.
+  live.sourceNames.gameMode = 'CLASSIC';
+  assert.deepEqual(live.healSources()[0], { group: 'other', name: 'Other', amount: 900 });
+});
+
+test('the kind of a heal has two bytes, and leftovers behind it do not hide lifesteal', () => {
+  const event = (kind) => {
+    const body = Buffer.alloc(52);
+    body.writeUInt32LE(0x40000036, 4);
+    body.writeFloatLE(25, 24);
+    body.writeUInt32LE(kind, 48);
+    return decodeCombatBody(0x40000035, 0x7c044fe1, 75, Buffer.from(body).reverse(), (value) => value);
+  };
+  // Both were recorded: the plain kind, and the same kind with two bytes of something else.
+  assert.equal(event(0x00000756).cause.kind, 0x756);
+  assert.equal(event(0x94700756).cause.kind, 0x756);
+  const live = new DamageLive('unused.pcapng');
+  live.owner = 0x40000035;
+  assert.equal(live.healKey(event(0x27b00756)), 'lifesteal');
+});
+
+test('on the Rift only healing in champion fights counts toward the tank advice', () => {
+  const live = new DamageLive('unused.pcapng');
+  live.owner = 7;
+  const seen = [];
+  live.defense.sustain = (amount) => seen.push(amount);
+  live.noteSustain({ amount: 500, time: 1000 });
+  live.healing.marker(7, { champion: true, time: 2000 });
+  live.noteSustain({ amount: 120, time: 3000 });
+  live.noteSustain({ amount: 900, time: 60_000 });
+  assert.deepEqual(seen, [120]);
+  live.isAram = true;
+  live.noteSustain({ amount: 900, time: 60_000 });
+  assert.deepEqual(seen, [120, 900]);
+});
+
+test('the early Defense headline waits before it changes, like every other one', () => {
+  const live = new DamageLive('unused.pcapng');
+  let title = 'Early read · mixed damage';
+  let even = 'armor,mr';
+  live.defense.snapshot = () => ({ state: 'early', even, best: null, second: null, units: [], items: [{ id: 3075 }], advice: { kind: 'early', tone: 'info', title, text: title, figures: [] } });
+  const at = (time) => { live.lastGameTime = time; return live.defenseSnapshot({ role: 'tank', front: true }).advice.title; };
+  assert.equal(at(177), 'Early read · mixed damage');
+  // What is about even keeps changing at this point, although the headline never names it.
+  title = 'Early read · mostly physical damage'; even = 'mr,health';
+  assert.equal(at(183), 'Early read · mixed damage');
+  title = 'Early read · mixed damage'; even = 'armor,health';
+  assert.equal(at(194), 'Early read · mixed damage');
+  title = 'Early read · mostly physical damage';
+  assert.equal(at(213), 'Early read · mixed damage');
+  assert.equal(at(260), 'Early read · mostly physical damage');
+});
+
+test('the item after the anti-heal part is priced as if the part were bought', () => {
+  // Executioner's Calling is a part of Mortal Reminder and takes one Long Sword with it.
+  const item = (id) => DEFAULT_DAMAGE_ITEMS[id];
+  assert.equal(goldAfter(item, [], 3123, 3033), 3000 - 800);
+  assert.equal(goldAfter(item, [], 3123, 3031), 3500);
+  // One Long Sword can't pay for both.
+  assert.equal(goldLeft(DEFAULT_DAMAGE_ITEMS, [1036, 1036], 3036), 3300 - 700);
+  assert.equal(goldAfter(item, [1036, 1036], 3123, 3036), 3300 - 350);
+  assert.equal(goldAfter(item, [1036], 3123, 3036), 3300);
+  assert.equal(goldAfter(item, [], 3123, 999), null);
+  // The free boots from Magical Footwear count like a bought pair.
+  assert.equal(goldAfter(item, [2422], 3916, 3020), 1100 - 300);
+  // The part itself is cheaper with a Long Sword in the bag.
+  assert.equal(woundsPick({ kind: 'crit', inventory: [1036] }).gold, 450);
+  assert.equal(woundsPick({ kind: 'crit', inventory: [] }).gold, 800);
+});
+
+test('turrets in a Death Recap have no hit count, which does not spoil the sum', () => {
+  const live = new DamageLive('unused.pcapng');
+  live.heroes = new Map();
+  const [others] = live.nameParties([{ id: 1, amount: 300, types: { physical: 300 }, kind: 'other' }, { id: 2, amount: 100, types: { physical: 100 }, hits: 2, kind: 'other' }], 'Others');
+  assert.deepEqual([others.amount, others.hits], [400, 2]);
 });

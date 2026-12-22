@@ -3,6 +3,8 @@ import { PacketReader } from './livePacketReader.js';
 // Unit replication, after the build-specific envelope has been decoded.
 // Each record is a bank mask and the unit's object ID. Every bank in the
 // mask follows as a field mask and a length-prefixed payload:
+// - Bank 0: field 0 is unspent gold and field 1 total gold earned. League only
+//   sends it for the local champion.
 // - Bank 2: fields 0–2 are varints; fields 3..31 are compressed floats, with
 //   field 3 holding total armor and field 29 total magic resist.
 // - Bank 3: compressed floats, with field 3 bonus armor and field 4 bonus MR.
@@ -14,12 +16,15 @@ import { PacketReader } from './livePacketReader.js';
 const STATS_BANK = 2;
 const BONUS_STATS_BANK = 3;
 const HEALTH_BANK = 5;
+const GOLD_BANK = 0;
+const MAX_GOLD = 500_000;
 const MAX_HEALTH = 1_000_000;
 const MIN_RESIST = -200;
 const MAX_RESIST = 10_000;
 const BANK2_VARINTS = new Set([0, 1, 2]);
 const BANK2_RESIST_MASK = (1 << 3) | (1 << 29);
 const BANK3_BONUS_MASK = (1 << 3) | (1 << 4);
+const BANK0_GOLD_MASK = 1 << 1;
 const BANK5_VITAL_MASK = (1 << 0) | (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5);
 
 // A float whose first byte would read as a marker is escaped with 0xfe.
@@ -69,6 +74,7 @@ function readBankFields(payload, fieldMask, varints, maxField) {
 }
 
 const validHealth = (value) => Number.isFinite(value) && value >= 0 && value < MAX_HEALTH;
+const validGold = (value) => Number.isFinite(value) && value >= 0 && value < MAX_GOLD;
 const validResist = (value) => Number.isFinite(value) && value >= MIN_RESIST && value <= MAX_RESIST;
 
 export function readChampionReplication(vector, isChampion) {
@@ -93,6 +99,10 @@ export function readChampionReplication(vector, isChampion) {
         if (vals[3] !== undefined && validHealth(vals[3])) ensure().shield = vals[3];
         if (vals[4] !== undefined && validHealth(vals[4])) ensure().physShield = vals[4];
         if (vals[5] !== undefined && validHealth(vals[5])) ensure().magicShield = vals[5];
+      } else if (bank === GOLD_BANK && (fields & BANK0_GOLD_MASK)) {
+        const vals = readBankFields(payload, fields, null, 1);
+        if (!vals) continue;
+        if (vals[1] !== undefined && validGold(vals[1])) ensure().goldTotal = vals[1];
       } else if (bank === STATS_BANK && (fields & BANK2_RESIST_MASK)) {
         const vals = readBankFields(payload, fields, BANK2_VARINTS, 29);
         if (!vals) continue;

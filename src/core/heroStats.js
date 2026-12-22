@@ -53,6 +53,8 @@ export function scoreboardHeroStats(vector) {
 // experience (0x28) and minion counts (0x3c, 0x40).
 const GOLD_SPENT_OFFSET = 0x34;
 const GOLD_EARNED_OFFSET = 0x38;
+const LANE_MINIONS_OFFSET = 0x3c;
+const NEUTRAL_MINIONS_OFFSET = 0x40;
 const MAX_HERO_GOLD = 500_000;
 const heroDamageFields = {
   damageDealt: 0x1d0,
@@ -78,7 +80,8 @@ export function heroStatFields(vector) {
   const goldSpent = goldFloat(vector, GOLD_SPENT_OFFSET);
   const goldEarned = goldFloat(vector, GOLD_EARNED_OFFSET);
   const stats = { team, ...readHeroKda(vector),
-    ...(goldSpent !== null && { goldSpent }), ...(goldEarned !== null && { goldEarned }) };
+    ...(goldSpent !== null && { goldSpent }), ...(goldEarned !== null && { goldEarned }),
+    cs: amount(LANE_MINIONS_OFFSET) + amount(NEUTRAL_MINIONS_OFFSET) };
   for (const [name, offset] of Object.entries(heroDamageFields)) {
     stats[name] = { total: amount(offset), physical: amount(offset + 4), magic: amount(offset + 8), true: amount(offset + 12) };
   }

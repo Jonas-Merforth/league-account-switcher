@@ -490,7 +490,7 @@ test('the team card adds the live estimate to the spectator totals and keeps the
     assert.equal(alone.source, 'live');
     assert.equal(alone.state, 'waiting');
     assert.deepEqual(alone.teams[0].players.map((row) => [row.name, row.champion.total, row.live]), [
-      ['Ahri', 0, { champion: 25, estimated: 0 }], ['Garen', 0, { champion: 260, estimated: 260 }]]);
+      ['Ahri', 0, { champion: 25, estimated: 0, taken: 0 }], ['Garen', 0, { champion: 260, estimated: 260, taken: 0 }]]);
 
     recorder.teamFeed.latest = frame;
     recorder.teamFeed.state = 'live';
@@ -501,8 +501,9 @@ test('the team card adds the live estimate to the spectator totals and keeps the
     assert.equal(team.behind, 30);
     // Confirmed totals are untouched. Only the hit after 120 s is live.
     assert.deepEqual(team.teams[0].players.map((row) => [row.name, row.champion.total, row.live]), [
-      ['Ahri', 1000, { champion: 25, estimated: 0 }], ['Garen', 500, { champion: 60, estimated: 60 }]]);
-    assert.equal(team.teams[1].players[0].live, undefined);
+      ['Ahri', 1000, { champion: 25, estimated: 0, taken: 0 }], ['Garen', 500, { champion: 60, estimated: 60, taken: 0 }]]);
+    // The enemy took both hits and dealt nothing.
+    assert.deepEqual(team.teams[1].players[0].live, { champion: 0, estimated: 0, taken: 85 });
     live.wire.stats.missing = 1;
     assert.equal(recorder.teamSnapshot().liveGaps, true);
 
@@ -563,4 +564,49 @@ test('saved ARAM games drop the lanes Match History made up', () => {
     assert.deepEqual(read('03', {}, lanes), lanes);
     assert.deepEqual(read('04', { healing: { aram: false } }, mixed), mixed);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('item data is read again for every game, and a client that is not ready yet is asked again', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'damage-item-data-'));
+  const item = (id, name, priceTotal) => ({ id, name, priceTotal, categories: [], description: '' });
+  let items = null, reads = 0, capture, now = Date.now(), augment = 'Pin Cushion', champions = 0;
+  const realNow = Date.now;
+  Date.now = () => now;
+  const recorder = new DamageRecorder({ directory: root, leaguePath: () => root, readSpellNames: async () => [], teamFeedFactory: () => null,
+    readGame: async () => ({ gameData: { gameTime: 42 }, activePlayer: { riotId: 'Me#1' }, allPlayers: [{ riotId: 'Me#1', championName: 'Ornn' }] }),
+    readItems: async () => { reads++; if (!items) throw new Error('League client is restarting'); return items; },
+    readAugments: async () => [{ augmentNameId: 'ARAM_Overkill', nameTRA: augment }],
+    readChampions: async () => { champions++; return [{ id: 516, name: 'Ornn', alias: 'Ornn', roles: ['tank'] }]; },
+    captureFactory: ({ onUpdate }) => (capture = { busy: false,
+      start() { this.busy = true; onUpdate({ state: 'capturing' }); },
+      stop() { this.busy = false; onUpdate({ state: 'complete' }); } }) });
+  const poll = async (seconds = 0) => { now += seconds * 1000; await recorder.poll(); await new Promise((resolve) => setImmediate(resolve)); };
+  const price = () => recorder.itemPrices?.get(3075)?.total ?? recorder.itemPrices?.get(3075) ?? null;
+  try {
+    recorder.start('next');
+    // Four attempts fail. The old limit of three would have ended here.
+    for (let i = 0; i < 4; i++) await poll(6);
+    assert.equal(reads, 4);
+    assert.equal(price(), null);
+    items = [item(3075, 'Thornmail', 2450)];
+    await poll(6);
+    const first = price();
+    assert.ok(first);
+    await poll(6); await poll(6);
+    assert.equal(reads, 5);
+    assert.deepEqual([[...recorder.live.sourceNames.augments.values()], champions], [['Pin Cushion'], 1]);
+    // League gets a patch between two games while the app stays open.
+    items = [item(3075, 'Thornmail', 2600), item(3999, 'New Item', 100)];
+    augment = 'Needle Storm';
+    capture.stop(); await poll();
+    recorder.start('next');
+    // Match History of the last game can ask for the champions before the patch arrives.
+    recorder.championsRead = true;
+    assert.deepEqual(price(), first);
+    await poll(1);
+    assert.equal(reads, 6);
+    assert.notDeepEqual(price(), first);
+    assert.ok(recorder.itemNames.some(({ name }) => name === 'New Item'));
+    assert.deepEqual([[...recorder.live.sourceNames.augments.values()], champions], [['Needle Storm'], 2]);
+  } finally { Date.now = realNow; await recorder.shutdown(); fs.rmSync(root, { recursive: true, force: true }); }
 });
